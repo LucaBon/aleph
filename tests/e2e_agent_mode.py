@@ -121,7 +121,7 @@ def main():
         print("8. view-cache + view-get")
         run(db, "view-cache", "how long do tesla batteries last?",
             "Tesla packs last well beyond 10 years [claim:3].",
-            "--claim-ids", str(added[2]["claim_id"]))
+            "--claim-ids", str(added[2]["claim_id"]), "--attested-by", "e2e")
         r = run(db, "view-get", "how long do tesla batteries last?")
         assert r["cached"] is True
         assert "claim:3" in r["response"] or f"claim:{added[2]['claim_id']}" in r["response"]
@@ -1578,7 +1578,7 @@ def tier9_predicate_alias_regression():
                   "--confidence", "0.7")["claim_id"]
         run(db, "view-cache", "what does compound a do?",
             "Compound A permits binding [claim:{}].".format(c_x),
-            "--claim-ids", str(c_x))
+            "--claim-ids", str(c_x), "--attested-by", "e2e")
         cached = run(db, "view-get", "what does compound a do?")
         assert cached["cached"] is True
         # adding alias permits -> permit (collapses!) should rewrite c_x

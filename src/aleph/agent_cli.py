@@ -899,22 +899,69 @@ def cmd_view_get(args, store: Store) -> int:
         "query": row["query"],
         "response": row["response"],
         "claim_ids": json.loads(row["claim_ids"]),
+        "concept_ids": json.loads(row["concept_ids"]),
         "generated_at": row["generated_at"],
+        "verification": json.loads(row["verification"] or "null")
+        or {"method": None, "status": "unverified"},
     })
     return 0
 
 
 def cmd_view_cache(args, store: Store) -> int:
-    claim_ids = [int(x) for x in args.claim_ids.split(",") if x.strip()]
-    try:
-        store.cache_view(args.query, args.response, claim_ids)
-    except ValueError as e:
-        inactive = str(e).split(":", 1)[1]
-        _err("view_cites_inactive_claim",
-             "a cached view may only cite active claims",
-             inactive_claim_ids=[int(x) for x in inactive.split(",")])
+    """Check an agent-written answer sentence by sentence, then cache it.
+    Sentences no check confirms need ``--attested-by``; sentences a check
+    rejects also need ``--allow-flagged``. Both stay visible in ``view-get``."""
+    from .query import _parse_citations
+    from .verifier import SUPPORTED, UNSUPPORTED, default_entailer
+    from .views import check_view, verification_record
+
+    refs = _parse_citations(args.response)
+    # The text decides what the view depends on: an ID left out of --claim-ids
+    # would otherwise survive that claim's retraction.
+    claim_ids = sorted({int(x) for x in args.claim_ids.split(",") if x.strip()}
+                       | {i for kind, i in refs if kind == "claim"})
+    concept_ids = sorted({i for kind, i in refs if kind == "concept"})
+    if not refs:
+        _err("view_has_no_citations",
+             "a cached view must cite its claims inline as [claim:ID] or [concept:ID]")
         return 1
-    _ok({"cached": True, "claim_ids": claim_ids})
+
+    attested_by = (args.attested_by or "").strip() or None
+    results = check_view(store, args.response, default_entailer())
+    record = verification_record(results, attested_by)
+    try:
+        # Citation errors come first: a verdict against a claim that isn't
+        # there would only mislead.
+        store.check_view_refs(claim_ids, concept_ids)
+        rejected = [r for r in results if r["verdict"] == UNSUPPORTED]
+        if rejected and not (args.allow_flagged and attested_by):
+            _err("view_sentence_unsupported",
+                 "these sentences state something their citations don't",
+                 sentences=rejected,
+                 next_step="rewrite or drop them; if the check is wrong, pass "
+                           "--allow-flagged with --attested-by WHO")
+            return 1
+        unconfirmed = [r for r in results if r["verdict"] != SUPPORTED]
+        if unconfirmed and not attested_by:
+            _err("view_not_verified",
+                 "no automatic check could confirm these sentences",
+                 sentences=unconfirmed,
+                 next_step="re-read each against its cited span (claim-get ID), "
+                           "then pass --attested-by WHO")
+            return 1
+        store.cache_view(args.query, args.response, claim_ids, concept_ids, record)
+    except ValueError as e:
+        code, _, ids = str(e).partition(":")
+        bad = [int(x) for x in ids.split(",")]
+        if code == "view_cites_inactive_claim":
+            _err(code, "a cached view may only cite active claims",
+                 inactive_claim_ids=bad)
+        else:
+            _err(code, "a cached view may only cite active or attested concepts "
+                 "(see concept-attest)", uncitable_concept_ids=bad)
+        return 1
+    _ok({"cached": True, "claim_ids": claim_ids, "concept_ids": concept_ids,
+         "verification": record})
     return 0
 
 
@@ -2634,7 +2681,13 @@ def register_agent_commands(subparsers, common) -> set[str]:
     p = _add("view-cache", help="store a generated view")
     p.add_argument("query")
     p.add_argument("response")
-    p.add_argument("--claim-ids", required=True, help="comma-separated claim ids used")
+    p.add_argument("--claim-ids", default="",
+                   help="comma-separated claim ids used, besides those cited in the text")
+    p.add_argument("--attested-by",
+                   help="who checked the sentences no automatic check could confirm")
+    p.add_argument("--allow-flagged", action="store_true",
+                   help="with --attested-by: also accept sentences a check rejected "
+                        "(they stay flagged in view-get)")
     p.set_defaults(func=cmd_view_cache)
 
     p = _add("cache-clear", help="drop all cached views")

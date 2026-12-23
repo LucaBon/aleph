@@ -18,7 +18,7 @@ The user's sources are the source of truth. The database stores atomic `(subject
 The three workflows map to four measurable guarantees (numbers from [`benchmark/run.py`](../../benchmark/run.py)):
 
 - **Ingest** enforces the grounding invariant. Claims written via `claim-add` are refused unless their span is a verbatim substring of the source — this is what makes the verifier meaningful downstream.
-- **Ask** surfaces claims, synthesises a cited answer, and runs the verifier per sentence. **83% of generated sentences pass per-span verification** in the benchmark; a freehand answer from the same LLM scores 0% because there is no citation discipline to verify against.
+- **Ask** surfaces claims and synthesises a cited answer; you check each sentence against its span. `view-cache` then runs its own checks: it refuses sentences that state a number, date, unit or negation their citation doesn't, and asks who vouches for the ones it can't confirm.
 - **Lint** detects cross-source contradictions and invalidates downstream views when they resolve. In the benchmark it catches **4/4 seeded contradictions** at 100% precision; and `source-remove` auto-invalidates every cached view that cited any claim from the removed source.
 
 Keep these numbers in mind: they're the reason the three workflows exist in this specific shape. Don't paraphrase the source in the span; don't skip the verifier; don't ignore lint output.
@@ -88,7 +88,7 @@ Every interaction is one of: **ingest**, **ask**, or **lint**. They are all driv
    ```
    aleph view-get "<the user's question>"
    ```
-   If `"cached": true`, you can return the cached response as-is (mention it's cached). Skip to step 6. If the user wants a fresh answer or the ingested material has changed recently, skip the cache.
+   If `"cached": true`, look at `verification`. `supported` or `method: "ask"`: return the response (mention it's cached). `attested`: return it and say who attested it. `flagged` or `unverified`: don't return it as is; redo the answer from step 2. Otherwise skip to step 6. If the user wants a fresh answer or the ingested material has changed recently, skip the cache.
 
 2. **Retrieve candidates.**
    ```
@@ -107,8 +107,10 @@ Every interaction is one of: **ingest**, **ask**, or **lint**. They are all driv
 
 5. **Cache.**
    ```
-   aleph view-cache "<the question>" "<your final answer>" --claim-ids "1,3,7,12"
+   aleph view-cache "<the question>" "<your final answer>" --attested-by "<who checked it>"
    ```
+   Claim and concept IDs are read from the citations in the answer. Without `--attested-by`, the command refuses the answer and lists every sentence it couldn't confirm. Pass it only after doing step 4 for each of those sentences: it records that you vouch for them.
+   `view_sentence_unsupported` means a sentence states something its citation doesn't: rewrite or drop it. Add `--allow-flagged` only if you've read the span and the check is wrong; the sentence stays flagged in `view-get`.
 
 6. **Respond.** Give the user the answer. If any sentence cites multiple claims, that's fine — usually it means supporting detail across sources.
 
@@ -186,7 +188,7 @@ Every interaction is one of: **ingest**, **ask**, or **lint**. They are all driv
 | `contradiction-list [--all]` | open (or all) contradictions |
 | `contradiction-resolve ID --keep K --drop D` | resolve and supersede |
 | `view-get QUERY` | check cache for this question |
-| `view-cache QUERY RESPONSE --claim-ids CSV` | cache your composed answer |
+| `view-cache QUERY RESPONSE [--attested-by WHO] [--allow-flagged]` | check your composed answer, then cache it |
 | `cache-clear` | drop all cached views |
 | `stats-json` | counts |
 

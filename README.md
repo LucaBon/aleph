@@ -298,8 +298,10 @@ compose --query "Q" [-k N]       retrieval + dispositions brief; the agent compo
 report-json                      full diagnostic snapshot (JSON)
 
 # views + stats
-view-get QUERY                   cache lookup
-view-cache QUERY RESPONSE --claim-ids CSV
+view-get QUERY                   cache lookup, with how each sentence was checked
+view-cache QUERY RESPONSE [--claim-ids CSV] [--attested-by WHO] [--allow-flagged]
+                                 checks each sentence, then caches; sentences no check
+                                 confirms need a named attestor
 cache-clear
 stats-json
 ```

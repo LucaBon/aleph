@@ -76,7 +76,7 @@ Grouped by workstream:
 - **Source authority (WS-C)** — `source-authority-set` (metadata includes optional `fetch_method` + `provenance_notes`), `source-authority-get`, `source-list-by-domain`, `source-retract` (scientific only), `source-unretract`.
 - **Claim conditions (WS-D)** — `claim-condition-add`, `claim-condition-remove`, `claim-conditions-list`, `claim-condition-extract` (LLM).
 - **Diagnostics / agent-mode synthesis** — `counter-evidence --claim-ids CSV` (uncited sides of open/dispute/gap conflicts with the claims an answer cites), `invariant-check` (reports every view/concept/resolution/supersession resting on an inactive claim; see "The retraction cascade" below), `provenance CLAIM_ID` (one-shot claim→source→authority→conditions→concepts→contradictions walk; P2.4), `compose --query "…" [--no-expand]` (retrieval + expansion + disposition brief without an LLM, the agent-mode counterpart to `ask`; P2.5; each claim carries `included_because`, dispositions include `unresolved`), `report-json` (full diagnostic snapshot; P2.2).
-- **Views** — `view-get`, `view-cache`, `cache-clear`.
+- **Views** — `view-get` (includes `verification`), `view-cache` (checks each sentence first; `--attested-by WHO`, `--allow-flagged`), `cache-clear`.
 - **Stats** — `stats-json`.
 - **Store config** — `config-get [KEY]`, `config-set KEY VALUE` (currently `locale`).
 
@@ -166,6 +166,8 @@ Concepts have a looser analog: the validator prompt requires every factual eleme
 - `review_queue` rows target exactly one claim/contradiction/concept (FK `ON DELETE CASCADE`) or alias (`alias_from`, with the merge's `canonical_to` recorded in `details`; overwriting or undoing the alias closes its reviews as `obsolete`, and `check_invariants` reports `open_review_without_target` otherwise). At most one open row per (target, reason) (unique partial index). Re-enqueueing a finding identical to an accepted/rejected one returns that decision instead of re-queuing. `resolve_review` only records `accepted | rejected`; don't make it mutate the target.
 - `verifier.LayeredVerifier`: deterministic (verbatim restatement of the *whole* span ⇒ SUPPORTED, never a fragment; added number/date/unit/negation ⇒ UNSUPPORTED; entity flags and dropped negations are only hints) → optional entailer → LLM (`SUPPORTED | UNSUPPORTED | UNCERTAIN`; a failed or off-vocabulary call is UNCERTAIN, never UNSUPPORTED). In `ask` it maps SUPPORTED→GROUNDED, UNSUPPORTED→UNGROUNDED, UNCERTAIN→UNCERTAIN (ranked between PARTIAL and UNGROUNDED); a multi-citation sentence is checked against each cited span plus the other cited spans; a layered `ask` bypasses the view cache. `verifier.baseline_verdict` wraps `query._verify_span` — the exact check ask uses by default — so the eval compares like with like.
 
+- **Agent-written views** ([views.py](src/aleph/views.py)): `view-cache` runs every sentence through the layered verifier without its LLM layer. UNSUPPORTED sentences are refused unless `--allow-flagged` *and* `--attested-by`; UNCERTAIN or uncited ones need `--attested-by`. The per-sentence result is stored in `view_cache.verification` (`supported | attested | flagged`), so an attestation never reads as a check that passed. Cited IDs come from the text (plus `--claim-ids`), and concepts must be `active` or `attested`. `ask` only serves views with `method: "ask"`: it regenerates over agent-written ones and over views cached before the column existed.
+
 ### The query pipeline ([src/aleph/query.py](src/aleph/query.py))
 The pipeline is always `SYNTHESIZE_V2` — v1 prompts are kept in the file for reference only.
 
@@ -212,6 +214,7 @@ Additional columns added via `_run_alters`:
 - `contradictions.{kind, disposition, disposition_at, candidate_disposition, overlap_score}`
 - `view_cache.concept_ids` (JSON list, default `'[]'`)
 - `view_cache.considered_claim_ids` (JSON list, Phase 3)
+- `view_cache.verification` (JSON, nullable: how the view was checked; NULL reads as `unverified`)
 
 ### The retraction cascade
 Every path that takes claims out of the active set (`supersede_claim`, `retract_source`, `remove_source`, the `retracted` disposition) calls `Store._on_claims_deactivated_tx`, which:

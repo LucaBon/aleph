@@ -21,7 +21,7 @@ Priority legend:
 ## P0 — invariant-breaking or workflow-blocking
 
 ### P0.A — `view-cache` CLI silently drops concept_ids
-**[NEW]** **type: bug**
+**[NEW]** **type: bug** — **done**: concept IDs are read from the citations in the text, so there is no `--concept-ids` flag.
 
 The DB has a `view_cache.concept_ids` column (JSON default `'[]'`), invalidation helpers `_invalidate_cache_for_concepts` / `mark_concepts_stale_for_claims` already exist, and [query.py](../src/aleph/query.py) writes both claim_ids and concept_ids on cache insert — but the **CLI `view-cache` subcommand only accepts `--claim-ids CSV`**. In today's run I cited 5 concepts in a cached opinion and stored 0. If any cited draft concept is later invalidated, `_invalidate_cache_for_concepts` will not touch this cached entry → silent cache staleness in violation of the documented invariant.
 

@@ -73,18 +73,19 @@ Write the opinion with this structure (adapt to domain):
 The CLI signature is **positional**:
 
 ```bash
-aleph --db $DB view-cache "<verbatim case question>" "<full answer text>" --claim-ids "id1,id2,id3,…"
+aleph --db $DB view-cache "<verbatim case question>" "<full answer text>" --attested-by "<who checked it>"
 ```
 
-- `--claim-ids` is a **comma-separated string**, not a JSON array.
-- There is no `--concept-ids` flag on the CLI; concept IDs are stored at the DB layer but the current CLI does not expose them. Cite concepts in the answer body anyway; cache only the claim IDs.
+- Claim and concept IDs are read from the citations in the text. `--claim-ids "1,2"` only adds claims you used without citing.
+- Every sentence is checked first. `--attested-by` records who vouches for the ones no automatic check could confirm; pass it only after reading their spans. Sentences that add a number, date, unit or negation are refused: fix them (`--allow-flagged` overrides, but they stay flagged).
+- A cached view may only cite `active` or `attested` concepts. Audit a draft's support spans and run `concept-attest` first, or cite its claims instead.
 - Pass a long answer via bash command substitution from a file:
   ```bash
   ANSWER=$(cat /tmp/answer.md)
-  aleph --db $DB view-cache "$QUESTION" "$ANSWER" --claim-ids "$IDS"
+  aleph --db $DB view-cache "$QUESTION" "$ANSWER" --attested-by "$WHO"
   ```
 
-Verify with `aleph --db $DB view-get "<same question verbatim>"` — the `cached` flag must be `true` and `claim_ids` must match.
+Verify with `aleph --db $DB view-get "<same question verbatim>"` — the `cached` flag must be `true`, `claim_ids` must match, and `verification` shows what was checked and what was attested.
 
 ### Step 5 — Report LLM-dependent follow-ups
 

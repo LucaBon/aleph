@@ -719,10 +719,15 @@ def _compute_cache_hash(question: str, context: Optional[dict]) -> str:
 
 
 def _get_cached_view(store: Store, query_hash: str):
-    """Look up view_cache by precomputed hash."""
-    return store.conn.execute(
+    """Look up a view ``ask`` itself wrote, by precomputed hash. Agent-written
+    views (``view-cache``) share the key but never went through the LLM
+    verifier, so ``ask`` regenerates instead of serving one as its own."""
+    row = store.conn.execute(
         "SELECT * FROM view_cache WHERE query_hash = ?", (query_hash,)
     ).fetchone()
+    if row is None or json.loads(row["verification"] or "{}").get("method") != "ask":
+        return None
+    return row
 
 
 def _cache_view(
@@ -739,10 +744,11 @@ def _cache_view(
         store.conn.execute(
             "INSERT OR REPLACE INTO view_cache "
             "(query_hash, query, response, claim_ids, concept_ids, generated_at, "
-            " considered_claim_ids) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            " considered_claim_ids, verification) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (query_hash, question, response,
              json.dumps(claim_ids), json.dumps(concept_ids), time.time(),
-             json.dumps(sorted(considered_claim_ids or []))),
+             json.dumps(sorted(considered_claim_ids or [])),
+             json.dumps({"method": "ask"})),
         )
 
 

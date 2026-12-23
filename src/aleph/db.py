@@ -274,6 +274,10 @@ def _run_alters(conn: sqlite3.Connection) -> None:
         # Phase 3: every claim a view's synthesizer saw, cited or not. Not an
         # invalidation index; filtered to active claims when read.
         "ALTER TABLE view_cache ADD COLUMN considered_claim_ids TEXT NOT NULL DEFAULT '[]'",
+        # How the view was checked (JSON; see aleph.views.verification_record,
+        # and `ask`'s {"method": "ask"}). NULL: cached before this was
+        # recorded, or by a caller that didn't say.
+        "ALTER TABLE view_cache ADD COLUMN verification TEXT",
     ]
     for stmt in alters:
         try:
@@ -1640,10 +1644,9 @@ class Store:
             "SELECT * FROM view_cache WHERE query_hash = ?", (qh,)
         ).fetchone()
 
-    def cache_view(self, query: str, response: str, claim_ids: list[int]) -> None:
-        """Cache a view. Every cited claim must be active: a view citing an
-        inactive claim would be stale the moment it's written."""
-        qh = view_cache_key(query)
+    def check_view_refs(self, claim_ids: list[int], concept_ids: list[int] = ()) -> None:
+        """Raise ``ValueError("<code>:<ids>")`` if a view may not cite these:
+        claims must be active, concepts active or attested."""
         if claim_ids:
             ph = ",".join("?" for _ in claim_ids)
             active = {
@@ -1657,13 +1660,36 @@ class Store:
                 raise ValueError(
                     "view_cites_inactive_claim:" + ",".join(map(str, inactive))
                 )
+        uncitable = []
+        for kid in sorted(set(concept_ids)):
+            row = self.get_concept(kid)
+            if row is None or row["status"] not in ("active", "attested"):
+                uncitable.append(kid)
+        if uncitable:
+            raise ValueError(
+                "view_cites_uncitable_concept:" + ",".join(map(str, uncitable))
+            )
+
+    def cache_view(self, query: str, response: str, claim_ids: list[int],
+                   concept_ids: list[int] = (),
+                   verification: Optional[dict] = None) -> None:
+        """Cache a view. Every cited claim must be active, and every cited
+        concept active or attested: a view citing anything else would be stale
+        the moment it's written. ``verification`` records how the prose was
+        checked; this method only stores it."""
+        qh = view_cache_key(query)
+        self.check_view_refs(claim_ids, concept_ids)
         with self.tx() as cx:
             cx.execute(
                 """
-                INSERT OR REPLACE INTO view_cache (query_hash, query, response, claim_ids, generated_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO view_cache (query_hash, query, response, claim_ids, concept_ids,
+                                                   generated_at, verification)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (qh, query, response, json.dumps(claim_ids), time.time()),
+                (qh, query, response, json.dumps(claim_ids),
+                 json.dumps(sorted(set(concept_ids))), time.time(),
+                 None if verification is None
+                 else json.dumps(verification, ensure_ascii=False)),
             )
 
     def clear_cache(self) -> int:
