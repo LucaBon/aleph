@@ -385,8 +385,8 @@ Four more objections (claim extraction itself hallucinates, keyword retrieval wo
 
 ## Why "Aleph"
 
-Borges's story: a single point containing all points. A knowledge base is the inverse — many points, one structure that lets you look through any of them back at the whole. Also short and not taken.
+Borges's story: a single point containing all points. A knowledge base is the inverse — many points, one structure that lets you look through any of them back at the whole. The name was taken on PyPI, so the package is `citefall`: when a source falls, so do the answers that cite it.
 
 ## License
 
-MIT.
+[MIT](LICENSE). It covers the code and documentation, not the texts in `corpus/`: those are test sources written by third parties, and their rights stay with their owners.
