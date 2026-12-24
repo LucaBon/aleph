@@ -165,6 +165,7 @@ def main():
         print("=" * 60)
         print("ALL STEPS PASSED  (LLM calls: {})".format(fake.calls))
         print("=" * 60)
+        store.close()
 
 
 class Tier1FakeLLM:
@@ -253,7 +254,8 @@ def tier1_regression():
         # source has single spaces; extraction will return a span with '\n'
         src.write_text(
             "NCA cells have energy density of 260 Wh/kg and cycle counts "
-            "of roughly 1,500 for NCA chemistries.\n"
+            "of roughly 1,500 for NCA chemistries.\n",
+            encoding="utf-8",
         )
         store = Store(Path(d) / "t1.db")
 
@@ -347,6 +349,7 @@ def tier1_regression():
 
         # --- Tier 1.5 + 1.6 smoke: annotator handles the new verdict set and split merge works ---
         # (already exercised above via the multi-citation verification path)
+        store.close()
 
     # --- Tier 4.5: ingest returns per-drop diagnostics ---
     class _DropFake:
@@ -369,7 +372,7 @@ def tier1_regression():
 
     with tempfile.TemporaryDirectory() as d:
         src = Path(d) / "src.md"
-        src.write_text("The red fox jumps over the lazy dog.\n")
+        src.write_text("The red fox jumps over the lazy dog.\n", encoding="utf-8")
         store = Store(Path(d) / "drop.db")
         result = ingest_file(store, _DropFake(), src)
         assert "dropped" in result, f"Tier 4.5 broken: no 'dropped' key: {result}"
@@ -383,6 +386,7 @@ def tier1_regression():
                      if d["reason"] == "span_not_in_source"][0]
         assert span_drop["subject"] == "ghost", span_drop
         assert "not in the source" in span_drop["span_preview"], span_drop
+        store.close()
     print("  Tier 4.5 OK: ingest returns per-drop reason + claim context")
 
     print("  ALL TIER 1 ASSERTIONS PASSED")
@@ -547,14 +551,15 @@ def tier3_regression():
         src.write_text(
             "Lithium ion cells store energy.\n"
             "Tesla makes a million cars a year.\n"
-            "LFP cells cycle 3000 times.\n"
+            "LFP cells cycle 3000 times.\n",
+            encoding="utf-8",
         )
         store = Store(Path(d) / "t3.db")
         assert store.fts_enabled, (
             "Tier 3.2 broken: FTS5 not enabled on a fresh store "
             "(SQLite lacks FTS5?)"
         )
-        sid = store.add_source(str(src), src.read_text())
+        sid = store.add_source(str(src), src.read_text(encoding="utf-8"))
         # subject/predicate/object deliberately contain "ion" inside words
         c_lithium = store.add_claim(
             sid, "lithium ion", "store", "energy",
@@ -562,11 +567,11 @@ def tier3_regression():
         )
         c_million = store.add_claim(
             sid, "tesla", "makes", "a million cars a year",
-            32, 75, 0.9,
+            32, 66, 0.9,
         )
         c_lfp = store.add_claim(
             sid, "lfp cell", "cycle", "3000 times",
-            76, 105, 0.9,
+            67, 94, 0.9,
         )
 
         # --- Tier 3.3: search_claims returns span_text inline ---
@@ -640,6 +645,7 @@ def tier3_regression():
             f"Tier 3.1 broken: default_retriever should be FTS, got {type(default).__name__}"
         )
         print("  Tier 3.1 OK: default_retriever returns FTSRetriever when fts_enabled")
+        store.close()
 
     print("  ALL TIER 3 ASSERTIONS PASSED")
 
@@ -818,7 +824,7 @@ def phase0_schema_regression():
         assert store.stats()["cached_views"] == 1
 
         # retract_source: claims -> retracted, concepts -> stale, cache invalidated
-        n_retracted = store.retract_source(src_id)
+        n_retracted = store.retract_source(src_id, "test")
         assert n_retracted >= 2, f"expected >=2 retracted claims, got {n_retracted}"
         # check claim statuses
         claim1 = store.get_claim(c1)
@@ -1027,7 +1033,7 @@ def tier4_concepts_regression():
         """Run aleph CLI command and return parsed JSON output."""
         result = subprocess.run(
             [sys.executable, "-m", "aleph"] + args_list,
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8",
         )
         if result.stdout.strip():
             return _json.loads(result.stdout.strip())
@@ -1812,13 +1818,13 @@ def tier6_authority_regression():
         assert meta_after["metadata"]["retraction_reason"] == "data fabrication"
         print("  Tier 6.5 OK: retract cascade: claim=retracted, concept=stale, view=invalidated")
 
-        # ---- T6.6: Retract non-scientific -> error ----
+        # ---- T6.6: Retract works on any domain ----
         # Restore legal metadata on legal_sid
         set_metadata(store, legal_sid, "legal", legal_meta)
-        err_result = retract_source(store, legal_sid, "some reason")
-        assert err_result.get("error") == "not_scientific_domain", \
-            f"T6.6 expected not_scientific_domain, got {err_result}"
-        print("  Tier 6.6 OK: retract_source on non-scientific returns error not_scientific_domain")
+        legal_result = retract_source(store, legal_sid, "some reason")
+        assert legal_result["after"]["metadata"]["retraction_reason"] == "some reason"
+        unretract_source(store, legal_sid, "restored")
+        print("  Tier 6.6 OK: retract_source works on a legal source")
 
         # ---- T6.7: Unretract reverses ----
         unretract_result = unretract_source(store, sid, "erratum correction")
@@ -1840,7 +1846,7 @@ def tier6_authority_regression():
         # ---- Additional: is_retracted / is_effective_at helpers ----
         assert is_retracted({"domain": "scientific", "metadata": {"retracted": True}}) is True
         assert is_retracted({"domain": "scientific", "metadata": {"retracted": False}}) is False
-        assert is_retracted({"domain": "legal", "metadata": {"retracted": True}}) is False
+        assert is_retracted({"domain": "legal", "metadata": {"retracted": True}}) is True
         assert is_retracted({"domain": "scientific", "metadata": {}}) is False
         assert is_retracted({}) is False  # just inner dict, no domain
 
@@ -2183,7 +2189,7 @@ def tier7_conditions_regression():
             "control group showed no significant change."
         )
         sci_file = Path(d) / "science_ingest.md"
-        sci_file.write_text(sci_content)
+        sci_file.write_text(sci_content, encoding="utf-8")
 
         result = ingest_file(
             store, fake, sci_file, extract_conditions=True,
@@ -2224,7 +2230,7 @@ def tier7_conditions_regression():
             "control group showed no significant change."
         )
         sci_file2 = Path(d) / "science_noext.md"
-        sci_file2.write_text(sci_content2)
+        sci_file2.write_text(sci_content2, encoding="utf-8")
 
         result2 = ingest_file(
             store, fake, sci_file2, extract_conditions=False,
@@ -2760,7 +2766,7 @@ def scenario_end_to_end():
             "but dopamine impairs working memory in older adults."
         )
         paper_path = Path(d) / "dopamine_study.md"
-        paper_path.write_text(paper)
+        paper_path.write_text(paper, encoding="utf-8")
 
         # Step 4: Ingest with extract_conditions
         from aleph.ingest import ingest_file

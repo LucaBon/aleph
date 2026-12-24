@@ -16,7 +16,7 @@ from aleph.db import SCHEMA_VERSION
 
 def _exec(db, *args):
     cmd = ["aleph", "--db", str(db), *args]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
     parsed = json.loads(result.stdout) if result.stdout.strip() else None
     return result.returncode, parsed, result.stderr
 
@@ -52,7 +52,8 @@ def main():
             "Tesla batteries retain about 90% of original capacity after 200,000 miles.\n"
             "Tesla batteries last 8 years on average in early reports.\n"
             "Most packs last well beyond 10 years under typical use.\n"
-            "NCA cells have energy density of 260 Wh/kg.\n"
+            "NCA cells have energy density of 260 Wh/kg.\n",
+            encoding="utf-8",
         )
 
         print("1. source-add")
@@ -162,7 +163,8 @@ def tier4_regression():
             "Alpha beta gamma.\n"
             "The red fox jumps over the lazy dog.\n"
             "Widgets have weight 10kg.\n"
-            "Widgets have weight 20kg.\n"
+            "Widgets have weight 20kg.\n",
+            encoding="utf-8",
         )
 
         # --- 4.2 envelope shape: success + error both wrap in {"ok": ...} ---
@@ -239,7 +241,7 @@ def tier4_regression():
 
         # --- 4.6: source-replace swaps content atomically ---
         first_sid = sid
-        src.write_text("Widgets have weight 30kg.\n")
+        src.write_text("Widgets have weight 30kg.\n", encoding="utf-8")
         r = run(db, "source-replace", str(src))
         assert r["status"] == "replaced", r
         assert first_sid in r["old_source_ids"], r
@@ -257,7 +259,7 @@ def tier4_regression():
 
         # content identical to another source is refused before any delete
         other = Path(d) / "other.md"
-        other.write_text("Widgets have weight 30kg.\n")
+        other.write_text("Widgets have weight 30kg.\n", encoding="utf-8")
         err = run_err(db, "source-replace", str(other))
         assert err["code"] == "duplicate_content", err
         assert run(db, "stats-json")["sources"] == 1
@@ -288,7 +290,8 @@ def v2_agent_mode():
             "The study used 40 subjects aged 18-25.\n"
             "The experiment used double-blind methodology.\n"
             "Battery retention is 90% at 200k miles.\n"
-            "Battery retention is 80% at 200k miles.\n"
+            "Battery retention is 80% at 200k miles.\n",
+            encoding="utf-8",
         )
 
         # --- Setup: add source and claims ---
@@ -646,10 +649,15 @@ def v2_agent_mode():
         assert len(r["sources"]) == 0
         print("  WS-C e2e OK: source-list-by-domain (empty for scientific)")
 
-        # source-retract on legal -> error not_scientific_domain
-        err = run_err(db, "source-retract", str(sid), "--reason", "test")
-        assert err["code"] == "not_scientific_domain", err
-        print("  WS-C e2e OK: source-retract legal -> not_scientific_domain error")
+        # source-retract works on any domain, but never without a reason
+        err = run_err(db, "source-retract", str(sid), "--reason", " ")
+        assert err["code"] == "missing_reason", err
+        r = run(db, "source-retract", str(sid), "--reason", "wrong statute")
+        assert r["after"]["domain"] == "legal"
+        assert r["after"]["metadata"]["retraction_reason"] == "wrong statute"
+        r = run(db, "source-unretract", str(sid), "--reason", "it was right")
+        assert r["claims_unretracted"] >= 1
+        print("  WS-C e2e OK: source-retract legal, and back")
 
         # Set scientific metadata for retract test
         run(db, "source-authority-set", str(sid),
@@ -669,14 +677,14 @@ def v2_agent_mode():
         assert r["claims_unretracted"] >= 1
         print("  WS-C e2e OK: source-unretract happy path")
 
-        # source-retract on no-metadata source -> error
+        # source-retract on a no-metadata source
         src2 = Path(d) / "bare.md"
-        src2.write_text("Bare source with no metadata.\n")
+        src2.write_text("Bare source with no metadata.\n", encoding="utf-8")
         r_bare = run(db, "source-add", str(src2))
         bare_sid = r_bare["source_id"]
-        err = run_err(db, "source-retract", str(bare_sid), "--reason", "test")
-        assert err["code"] == "no_metadata", err
-        print("  WS-C e2e OK: source-retract no-metadata -> no_metadata error")
+        r = run(db, "source-retract", str(bare_sid), "--reason", "test")
+        assert r["before"] is None and r["after"]["domain"] == "generic", r
+        print("  WS-C e2e OK: source-retract no-metadata -> generic domain")
 
         # ========== WS-D: CONDITIONS ==========
         print()
@@ -794,7 +802,8 @@ def improvements_regression():
             "Widgets have weight 10kg.\n"
             "Widgets have weight 20kg.\n"
             "The study used 40 subjects aged 18-25.\n"
-            "The experiment used double-blind methodology.\n"
+            "The experiment used double-blind methodology.\n",
+            encoding="utf-8",
         )
         sid = run(db, "source-add", str(src))["source_id"]
 
@@ -1024,7 +1033,7 @@ def locale_regression():
     with tempfile.TemporaryDirectory() as d:
         db = Path(d) / "en.db"
         src = Path(d) / "en.md"
-        src.write_text("Tesla batteries last a long time.\n")
+        src.write_text("Tesla batteries last a long time.\n", encoding="utf-8")
         r = run(db, "source-add", str(src))
         sid = r["source_id"]
 
@@ -1049,7 +1058,8 @@ def locale_regression():
             "Le aggravanti e le attenuanti influenzano la pena.\n"
             "Le sentenze della Corte sono vincolanti.\n"
             "Le azioni possessorie tutelano il possesso.\n"
-            "L'università è un'istituzione pubblica.\n"
+            "L'università è un'istituzione pubblica.\n",
+            encoding="utf-8",
         )
         # --locale flag seeds the store
         r = run(db, "--locale", "it", "source-add", str(src))
@@ -1111,6 +1121,7 @@ def locale_regression():
         with sqlite3.connect(newer) as cx:
             cx.execute("UPDATE store_config SET value = '99' "
                        "WHERE key = 'schema_version'")
+        cx.close()  # the context manager only commits
         err = run_err(newer, "stats-json")
         assert err["code"] == "schema_too_new", err
         print("  schema OK: store from a newer aleph refused as schema_too_new")
@@ -1123,7 +1134,7 @@ def locale_regression():
 
         # After switching to en, new claims use English rules
         src2 = Path(d) / "en2.md"
-        src2.write_text("Tesla batteries are durable.\n")
+        src2.write_text("Tesla batteries are durable.\n", encoding="utf-8")
         r = run(db, "source-add", str(src2))
         sid2 = r["source_id"]
         r = run(db, "claim-add", "--source-id", str(sid2),
@@ -1184,7 +1195,8 @@ def p1_p2_regression():
             "Widgets have weight 20kg.\n"
             "Gears have weight 5kg.\n"
             "The sample was 100 units.\n"
-            "The study used double-blind methodology.\n"
+            "The study used double-blind methodology.\n",
+            encoding="utf-8",
         )
         sid = run(db, "source-add", str(src))["source_id"]
         c1 = run(db, "claim-add", "--source-id", str(sid),
@@ -1376,7 +1388,7 @@ def p1_p2_regression():
         import subprocess
         result = subprocess.run(
             ["aleph", "--db", str(db), "report", "--format", "text"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8",
         )
         assert result.returncode == 0, result.stderr
         assert "Totals" in result.stdout, result.stdout
@@ -1386,7 +1398,7 @@ def p1_p2_regression():
         # markdown format produces markdown headers
         result = subprocess.run(
             ["aleph", "--db", str(db), "report", "--format", "markdown"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8",
         )
         assert result.returncode == 0, result.stderr
         assert "# Aleph store report" in result.stdout, result.stdout
@@ -1409,10 +1421,10 @@ def p1_p2_regression():
                 "match": {"default": True},
                 "response": "mock-fallback",
             },
-        ]))
+        ]), encoding="utf-8")
 
         src = Path(d) / "s.md"
-        src.write_text("Alpha claim one.\nBeta claim two.\n")
+        src.write_text("Alpha claim one.\nBeta claim two.\n", encoding="utf-8")
         sid = run(db, "source-add", str(src))["source_id"]
         cA = run(db, "claim-add", "--source-id", str(sid),
                  "--subject", "alpha", "--predicate", "is",
@@ -1435,7 +1447,7 @@ def p1_p2_regression():
         import subprocess
         result = subprocess.run(
             ["aleph", "--db", str(db), "concept-validate", str(cid)],
-            capture_output=True, text=True, env=env,
+            capture_output=True, text=True, encoding="utf-8", env=env,
         )
         assert result.returncode == 0, result.stderr
         payload = json.loads(result.stdout)
@@ -1455,7 +1467,7 @@ def p1_p2_regression():
             ["aleph", "--db", str(db),
              "--mock-llm", str(fixtures),
              "concept-validate", str(cid2)],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8",
         )
         assert result.returncode == 0, result.stderr
         payload = json.loads(result.stdout)
@@ -1489,7 +1501,8 @@ def tier9_predicate_alias_regression():
             "Compound A enhances neural plasticity in mice.\n"
             "Compound A improves synaptic strength under stress.\n"
             "Compound B authorizes binding to receptor X.\n"
-            "Compound B bans binding to receptor Y.\n"
+            "Compound B bans binding to receptor Y.\n",
+            encoding="utf-8",
         )
         sid = run(db, "source-add", str(src))["source_id"]
         run(db, "source-authority-set", str(sid),
@@ -1647,7 +1660,8 @@ def tier10_predicate_sense_regression():
         src.write_text(
             "Aspirin causes bleeding in some patients.\n"
             "Aspirin causes pain relief.\n"
-            "Battery retains capacity for 200000 miles.\n"
+            "Battery retains capacity for 200000 miles.\n",
+            encoding="utf-8",
         )
         sid = run(db, "source-add", str(src))["source_id"]
         run(db, "source-authority-set", str(sid),
@@ -1821,7 +1835,7 @@ def tier10_predicate_sense_regression():
                     "rationale": "bleeding is an adverse outcome",
                 },
             },
-        ]))
+        ]), encoding="utf-8")
         # First, unset the existing sense so the extract can write
         run(db, "claim-predicate-sense-unset", str(cBleed))
         env = {**os.environ, "ALEPH_LLM_FIXTURES": str(fixtures)}
@@ -1829,7 +1843,7 @@ def tier10_predicate_sense_regression():
         result = _sp.run(
             ["aleph", "--db", str(db),
              "predicate-sense-extract", str(cBleed)],
-            capture_output=True, text=True, env=env,
+            capture_output=True, text=True, encoding="utf-8", env=env,
         )
         assert result.returncode == 0, result.stderr
         payload = json.loads(result.stdout)
@@ -1848,7 +1862,7 @@ def tier10_predicate_sense_regression():
         result = _sp.run(
             ["aleph", "--db", str(db),
              "predicate-sense-extract", str(cBleed)],
-            capture_output=True, text=True, env=env,
+            capture_output=True, text=True, encoding="utf-8", env=env,
         )
         assert result.returncode == 0, result.stderr
         payload = json.loads(result.stdout)

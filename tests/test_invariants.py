@@ -16,7 +16,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from hypothesis import HealthCheck, settings
+from hypothesis import HealthCheck, assume, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import (
     RuleBasedStateMachine,
@@ -107,6 +107,7 @@ class CascadeMachine(RuleBasedStateMachine):
         content = self.store.get_source(sid)["content"]
         start = data.draw(st.integers(0, len(content) - 1))
         end = data.draw(st.integers(start + 1, len(content)))
+        assume(content[start:end].strip())  # add_claim refuses blank spans
         self.store.add_claim(sid, subject, "has", content[start:end], start, end, 0.8)
 
     @precondition(lambda self: len(self._active_claims()) >= 2)

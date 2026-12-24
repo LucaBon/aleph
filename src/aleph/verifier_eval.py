@@ -139,8 +139,8 @@ def main(argv: list[str] | None = None) -> int:
     pairs = load_pairs(args.pairs)
     llm = None
     if args.verifier != "deterministic":
-        from .llm import DEFAULT_MODEL, LLM, MockLLM
-        llm = MockLLM(args.mock_llm) if args.mock_llm else LLM(model=args.model or DEFAULT_MODEL)
+        from .llm import LLM, MockLLM
+        llm = MockLLM(args.mock_llm) if args.mock_llm else LLM(model=args.model)
     report = evaluate(pairs, args.verifier, llm)
     text = json.dumps(report, indent=2, ensure_ascii=False)
     if args.out:

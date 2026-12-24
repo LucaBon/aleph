@@ -9,10 +9,12 @@ import sys
 from pathlib import Path
 
 from .agent_cli import cmd_report_agent, register_agent_commands
-from .db import SchemaVersionError, Store
+from .db import Store
+from .errors import MissingDependency, SchemaVersionError
 from .ingest import ingest_paths
 from .lint import lint as lint_cmd, resolve_by_source_date
-from .llm import LLM, MockLLM, DEFAULT_MODEL
+from .llm import LLM, MockLLM, default_model
+from .log import configure_cli_logging
 from .query import query as query_cmd
 
 
@@ -36,7 +38,8 @@ def _default_db_path() -> Path:
 def _store(args) -> Store:
     db = getattr(args, "db", None)
     locale = getattr(args, "locale", None)
-    return Store(Path(db) if db else _default_db_path(), locale=locale)
+    args.open_store = Store(Path(db) if db else _default_db_path(), locale=locale)
+    return args.open_store  # main() closes it
 
 
 def _llm(args):
@@ -49,7 +52,7 @@ def _llm(args):
     )
     if fixtures:
         return MockLLM(fixtures)
-    return LLM(model=getattr(args, "model", None) or DEFAULT_MODEL)
+    return LLM(model=getattr(args, "model", None))
 
 
 def cmd_ingest(args) -> int:
@@ -369,7 +372,17 @@ def _fmt_stats(s: dict) -> str:
     )
 
 
+def _utf8_output() -> None:
+    """Piped output on Windows defaults to the ANSI code page, which can't
+    encode most source text. The JSON contract is UTF-8 everywhere."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _utf8_output()
+    configure_cli_logging()
     # common flags available both globally and on each subcommand
     common = argparse.ArgumentParser(add_help=False)
     # SUPPRESS: when a flag is set on the outer parser and the subparser inherits
@@ -379,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
     common.add_argument("--db", default=argparse.SUPPRESS,
                         help="path to sqlite file (default: ./aleph.db or ~/.aleph/aleph.db)")
     common.add_argument("--model", default=argparse.SUPPRESS,
-                        help=f"LLM model (default: {DEFAULT_MODEL})")
+                        help=f"LLM model (default: {default_model()})")
     common.add_argument("--locale", default=argparse.SUPPRESS,
                         help="subject normalization locale (en|it); seeds the "
                              "store on first connection. Use config-set locale "
@@ -470,8 +483,24 @@ def main(argv: list[str] | None = None) -> int:
               "or pass --mock-llm PATH / set ALEPH_LLM_FIXTURES for offline mode)",
               file=sys.stderr)
         return 2
+    try:
+        return _dispatch(args, args.cmd in agent_command_names)
+    except MissingDependency as e:
+        if args.cmd in agent_command_names:
+            print(json.dumps({"ok": False, "error": {"code": e.code, "message": str(e)}},
+                             ensure_ascii=False))
+            return 1
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    finally:
+        store = getattr(args, "open_store", None)
+        if store is not None:
+            store.close()
+
+
+def _dispatch(args, is_agent_command: bool) -> int:
     # agent commands receive (args, store) while API-mode ones take just (args)
-    if args.cmd in agent_command_names:
+    if is_agent_command:
         try:
             store = _store(args)
         except ValueError as e:

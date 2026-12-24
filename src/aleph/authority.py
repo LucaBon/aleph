@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from .db import Store, _invalidate_cache_for_claims, _revive_orphaned_supersessions_tx
+from .errors import RetractionRefused, SourceNotFound
 from .log import log
 
 
@@ -37,9 +38,6 @@ SCIENTIFIC_FIELDS: dict[str, Any] = {
     "doi": str,
     "published_at": (int, float),
     "peer_reviewed": bool,
-    "retracted": bool,
-    "retracted_at": (int, float),
-    "retraction_reason": str,
     "replication_status": str,   # untested | replicated | failed-replication | disputed
     "citation_count": int,
 }
@@ -72,6 +70,10 @@ FETCH_METHODS: set[str] = {"direct", "distilled", "ocr", "transcription", "paste
 COMMON_FIELDS: dict[str, Any] = {
     "fetch_method": str,
     "provenance_notes": str,
+    # Written only by retract_source / unretract_source.
+    "retracted": bool,
+    "retracted_at": (int, float),
+    "retraction_reason": str,
 }
 
 DOMAIN_SCHEMAS: dict[str, dict[str, Any]] = {
@@ -214,21 +216,10 @@ def source_date(meta: Optional[dict]) -> Optional[float]:
 
 
 def is_retracted(meta: dict) -> bool:
-    """Scientific-domain only: metadata.retracted is True. Other domains:
-    always False (retraction is not a universal concept)."""
-    # Accept either the full row-style {"domain": ..., "metadata": {...}} dict
-    # OR just the inner metadata dict.
-    domain = meta.get("domain")
-    inner = meta.get("metadata", meta)
-
-    if domain is not None:
-        # Full row-style dict
-        if domain != "scientific":
-            return False
-        return inner.get("retracted") is True
-
-    # Just the inner dict — no domain info, default False
-    return False
+    """Whether a source is retracted, whatever its domain. Takes the row-style
+    ``{"domain": ..., "metadata": {...}}`` dict; a bare inner dict (no
+    ``domain``) is never retracted."""
+    return meta.get("domain") is not None and meta.get("metadata", {}).get("retracted") is True
 
 
 def is_effective_at(meta: dict, when: float) -> bool:
@@ -266,7 +257,7 @@ def set_metadata(
     # retracted source carries them over; contradicting them is refused.
     existing = store.get_source_metadata(source_id)
     was_retracted = existing is not None and is_retracted(existing)
-    if was_retracted and "retracted" not in metadata and domain == "scientific":
+    if was_retracted and "retracted" not in metadata:
         metadata = dict(metadata)
         for key in _RETRACTION_FIELDS:
             if key in existing["metadata"] and key not in metadata:
@@ -298,23 +289,26 @@ def set_metadata(
 def retract_source(
     store: Store, source_id: int, reason: str, *, retracted_at: Optional[float] = None,
 ) -> dict:
-    """Atomic retraction. Steps:
-      1. Load existing metadata; domain must be 'scientific' (other domains
-         use supersede, not retract).
-      2. Update metadata with retracted=True, retracted_at, retraction_reason.
-      3. Call store.retract_source(source_id) to cascade claim/concept
-         status changes (installed by Phase 0).
-    Returns a dict with the before/after state."""
-    existing = store.get_source_metadata(source_id)
-    if existing is None:
-        return {"error": "no_metadata"}
-    if existing["domain"] != "scientific":
-        return {"error": "not_scientific_domain"}
+    """Retract a source of any domain: record ``reason`` in its metadata and
+    run the claim cascade, in one transaction. A source with no metadata gets
+    the ``generic`` domain. Raises :class:`SourceNotFound`, or
+    :class:`RetractionRefused` if the reason is blank.
 
-    before = {
+    Retraction says the source should not be relied on. A source replaced by a
+    newer version is better handled by superseding its claims.
+
+    Returns a dict with the before/after state (``before`` is None if the
+    source had no metadata)."""
+    if store.get_source(source_id) is None:
+        raise SourceNotFound(source_id)
+    if not (reason or "").strip():
+        raise RetractionRefused("missing_reason", "a retraction needs a reason")
+    existing = store.get_source_metadata(source_id)
+    before = existing and {
         "domain": existing["domain"],
         "metadata": dict(existing["metadata"]),
     }
+    existing = existing or {"domain": "generic", "metadata": {}}
 
     updated_meta = dict(existing["metadata"])
     updated_meta["retracted"] = True
@@ -351,9 +345,7 @@ def unretract_source(
     """
     existing = store.get_source_metadata(source_id)
     if existing is None:
-        return {"error": "no_metadata"}
-    if existing["domain"] != "scientific":
-        return {"error": "not_scientific_domain"}
+        return {"error": "not_retracted"}
     if not is_retracted(existing):
         return {"error": "not_retracted"}
 

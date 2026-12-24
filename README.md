@@ -186,7 +186,7 @@ For CI, smoke tests, or offline work against the full LLM-gated pipeline (ingest
 
 ### Mode 2: Direct API
 
-Set `ANTHROPIC_API_KEY` and the original three high-level commands (`aleph ingest`, `aleph ask`, `aleph lint`) will call the API internally. Useful for batch processing or scripting without an agent in the loop.
+Install the `anthropic` package (`pip install anthropic`), set `ANTHROPIC_API_KEY`, and the original three high-level commands (`aleph ingest`, `aleph ask`, `aleph lint`) will call the API internally. Useful for batch processing or scripting without an agent in the loop.
 
 ```bash
 export ANTHROPIC_API_KEY=sk-...
@@ -281,7 +281,7 @@ source-authority-set ID --domain legal|scientific|policy|corporate|generic \
                          --metadata JSON [--strict]             fetch_method + provenance_notes supported
 source-authority-get ID                                          surfaces provenance_warnings
 source-list-by-domain DOMAIN
-source-retract ID --reason TEXT         (scientific domain only; cascades)
+source-retract ID --reason TEXT         (any domain; cascades)
 source-unretract ID --reason TEXT
 
 # claim conditions (WS-D)
@@ -379,7 +379,7 @@ Four more objections (claim extraction itself hallucinates, keyword retrieval wo
 - **Entity resolution is lexical** by default. For cases normalization can't catch, aliases are the tool. A fuller embedding-based entity resolution sits on top of `EmbeddingRetriever`.
 - **Concepts cannot cite concepts** (v1). Supports must be claims; concept-of-concept requires a schema extension.
 - **Condition inference is opt-in and best-effort.** `--extract-conditions` at ingest time and `claim-condition-extract` later emit `explicit=False` links; never silently upgraded to explicit.
-- **Retraction is scientific-domain only.** Other domains use `source-remove` (hard delete) or `claim-supersede` — retraction is a concept specific to peer-reviewed literature.
+- **Retraction keeps the record.** `source-retract` works on any domain, needs a reason, and is reversible with `source-unretract`. Use `source-remove` for a hard delete, and `claim-supersede` when a newer source replaces an older one.
 - **No built-in web UI.** The CLI + JSON output is designed to be wrapped.
 - **No streaming ingest for huge files.** A 500-page book works; the agent just makes many `claim-add` calls. Break it into sections for throughput.
 

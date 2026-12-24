@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import Optional
 
 from .db import Store
+from .errors import (
+    DuplicateContent, InactiveCitation, RetractionRefused, UncitableConcept,
+)
 
 
 def _ok(data) -> None:
@@ -148,8 +151,8 @@ def cmd_source_replace(args, store: Store) -> int:
     text = path.read_text(encoding="utf-8", errors="replace")
     try:
         result = store.replace_source(str(path), text)
-    except ValueError as e:
-        other = int(str(e).split(":", 1)[1])
+    except DuplicateContent as e:
+        other = e.existing_source_id
         _err("duplicate_content",
              f"content is identical to source {other}; nothing was replaced",
              path=str(path), existing_source_id=other)
@@ -272,8 +275,7 @@ def cmd_claim_add(args, store: Store) -> int:
         return 1
     content = src["content"]
     span = args.span
-    # exact match first
-    idx = content.find(span)
+    idx = content.find(span) if span.strip() else -1
     if idx < 0:
         _err(
             "span_not_in_source",
@@ -950,15 +952,13 @@ def cmd_view_cache(args, store: Store) -> int:
                            "then pass --attested-by WHO")
             return 1
         store.cache_view(args.query, args.response, claim_ids, concept_ids, record)
-    except ValueError as e:
-        code, _, ids = str(e).partition(":")
-        bad = [int(x) for x in ids.split(",")]
-        if code == "view_cites_inactive_claim":
-            _err(code, "a cached view may only cite active claims",
-                 inactive_claim_ids=bad)
-        else:
-            _err(code, "a cached view may only cite active or attested concepts "
-                 "(see concept-attest)", uncitable_concept_ids=bad)
+    except InactiveCitation as e:
+        _err(e.code, "a cached view may only cite active claims",
+             inactive_claim_ids=e.claim_ids)
+        return 1
+    except UncitableConcept as e:
+        _err(e.code, "a cached view may only cite active or attested concepts "
+             "(see concept-attest)", uncitable_concept_ids=e.concept_ids)
         return 1
     _ok({"cached": True, "claim_ids": claim_ids, "concept_ids": concept_ids,
          "verification": record})
@@ -1057,9 +1057,8 @@ def _get_llm_for_agent(args):
         return MockLLM(fixtures), None
     if not os.environ.get("ANTHROPIC_API_KEY"):
         return None, 2
-    from .llm import LLM, DEFAULT_MODEL
-    model = getattr(args, "model", None) or DEFAULT_MODEL
-    return LLM(model=model), None
+    from .llm import LLM
+    return LLM(model=getattr(args, "model", None)), None
 
 
 def cmd_concept_add(args, store: Store) -> int:
@@ -1660,7 +1659,7 @@ def cmd_source_list_by_domain(args, store: Store) -> int:
 
 
 def cmd_source_retract(args, store: Store) -> int:
-    """Retract a scientific source. Cascades to claims, concepts, views."""
+    """Retract a source of any domain. Cascades to claims, concepts, views."""
     from . import authority
 
     src = store.get_source(args.source_id)
@@ -1669,18 +1668,17 @@ def cmd_source_retract(args, store: Store) -> int:
              source_id=args.source_id)
         return 1
 
-    result = authority.retract_source(store, args.source_id, args.reason)
-    if "error" in result:
-        _err(result["error"],
-             f"cannot retract source {args.source_id}: {result['error']}",
-             source_id=args.source_id)
+    try:
+        result = authority.retract_source(store, args.source_id, args.reason)
+    except RetractionRefused as e:
+        _err(e.code, str(e), source_id=args.source_id)
         return 1
     _ok(result)
     return 0
 
 
 def cmd_source_unretract(args, store: Store) -> int:
-    """Reverse a retraction on a scientific source."""
+    """Reverse a source retraction."""
     from . import authority
 
     src = store.get_source(args.source_id)
@@ -2829,13 +2827,13 @@ def register_agent_commands(subparsers, common) -> set[str]:
     p.set_defaults(func=cmd_source_list_by_domain)
 
     p = _add("source-retract",
-             help="retract a scientific source (cascade claims/concepts/views)")
+             help="retract a source (cascade claims/concepts/views)")
     p.add_argument("source_id", type=int)
     p.add_argument("--reason", required=True)
     p.set_defaults(func=cmd_source_retract)
 
     p = _add("source-unretract",
-             help="reverse a retraction on a scientific source")
+             help="reverse a source retraction")
     p.add_argument("source_id", type=int)
     p.add_argument("--reason", required=True)
     p.set_defaults(func=cmd_source_unretract)

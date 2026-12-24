@@ -22,30 +22,17 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
-try:
-    from anthropic import (
-        Anthropic,
-        APIConnectionError,
-        APITimeoutError,
-        InternalServerError,
-        RateLimitError,
-    )
-    _RETRYABLE = (APIConnectionError, APITimeoutError, RateLimitError, InternalServerError)
-except ImportError:  # pragma: no cover
-    Anthropic = None  # type: ignore
-    _RETRYABLE = ()  # type: ignore
-
+from .errors import MissingDependency
 from .log import log
 
 
-DEFAULT_MODEL = os.environ.get("ALEPH_MODEL", "claude-opus-4-7")
-# Set at runtime from CLI if you prefer something smaller/faster for bulk ingest.
+DEFAULT_MODEL = "claude-opus-4-7"
 
-# Transient-error retry budget. Tune via env for long ingest runs against a
-# flaky network. Only transport/429/5xx errors are retried — 4xx client errors
-# (bad request, auth, etc.) still fail immediately.
-_DEFAULT_MAX_ATTEMPTS = int(os.environ.get("ALEPH_LLM_MAX_ATTEMPTS", "3"))
-_DEFAULT_BACKOFF_BASE = float(os.environ.get("ALEPH_LLM_BACKOFF_BASE", "0.5"))
+
+def default_model() -> str:
+    """``$ALEPH_MODEL``, else :data:`DEFAULT_MODEL`. Read when asked, so that
+    importing aleph doesn't freeze the environment."""
+    return os.environ.get("ALEPH_MODEL") or DEFAULT_MODEL
 
 
 # First-party API list prices, USD per million tokens: (input, output).
@@ -108,17 +95,38 @@ def cost_usd(model: str, usage: Usage) -> Optional[float]:
 
 
 class LLM:
+    """Anthropic adapter. Needs the ``anthropic`` package, imported only here.
+
+    Transport failures, timeouts, 429s and 5xx are retried ``max_attempts``
+    times (default ``$ALEPH_LLM_MAX_ATTEMPTS`` or 3) with exponential backoff
+    from ``backoff_base`` seconds (``$ALEPH_LLM_BACKOFF_BASE`` or 0.5). Other
+    4xx errors fail immediately.
+    """
+
     def __init__(
         self,
-        model: str = DEFAULT_MODEL,
+        model: Optional[str] = None,
         api_key: Optional[str] = None,
-        max_attempts: int = _DEFAULT_MAX_ATTEMPTS,
-        backoff_base: float = _DEFAULT_BACKOFF_BASE,
+        max_attempts: Optional[int] = None,
+        backoff_base: Optional[float] = None,
     ):
-        if Anthropic is None:
-            raise RuntimeError("Install `anthropic` to use the default LLM adapter.")
-        self.client = Anthropic(api_key=api_key or os.environ.get("ANTHROPIC_API_KEY"))
-        self.model = model
+        try:
+            import anthropic
+        except ImportError as e:
+            raise MissingDependency(
+                "the default LLM adapter needs the `anthropic` package "
+                "(pip install anthropic)") from e
+        self._retryable = (
+            anthropic.APIConnectionError, anthropic.APITimeoutError,
+            anthropic.RateLimitError, anthropic.InternalServerError,
+        )
+        self.client = anthropic.Anthropic(
+            api_key=api_key or os.environ.get("ANTHROPIC_API_KEY"))
+        self.model = model or default_model()
+        if max_attempts is None:
+            max_attempts = int(os.environ.get("ALEPH_LLM_MAX_ATTEMPTS", "3"))
+        if backoff_base is None:
+            backoff_base = float(os.environ.get("ALEPH_LLM_BACKOFF_BASE", "0.5"))
         self.max_attempts = max(1, max_attempts)
         self.backoff_base = backoff_base
         self.usage = Usage()
@@ -147,7 +155,7 @@ class LLM:
                                   "cache_read_input_tokens")
                     })
                 return resp
-            except _RETRYABLE as e:
+            except self._retryable as e:
                 last_err = e
                 if attempt == self.max_attempts - 1:
                     log(

@@ -17,11 +17,14 @@ classifiers = [
     "Operating System :: OS Independent",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-dependencies = [
-    "anthropic>=0.40.0",
-]
+dependencies = []
 
 [project.optional-dependencies]
+# The default LLM adapter (aleph.LLM): API-mode `ingest` / `ask` / `lint` and
+# the LLM-calling agent commands. Everything else runs on the standard library.
+anthropic = [
+    "anthropic>=0.40.0",
+]
 # P2.3: optional embedding retriever (EmbeddingRetriever in retrieval.py).
 # Install with `pip install aleph-kb[embeddings]`.
 embeddings = [
@@ -37,6 +40,7 @@ yaml = [
 dev = [
     "pytest>=8.0",
     "hypothesis>=6.100",
+    "anthropic>=0.40.0",  # the LLM adapter's retry tests
 ]
 
 [project.scripts]

@@ -18,6 +18,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
+from .errors import (
+    DuplicateContent, InactiveCitation, InvalidSpan, SchemaVersionError,
+    SourceNotFound, UncitableConcept,
+)
 from .fidelity import _context_window_v2
 from .log import log
 from .normalization import Normalizer, get_normalizer
@@ -391,10 +395,6 @@ def _statuses_sql(include_retracted: bool) -> str:
     return "'active', 'retracted'" if include_retracted else "'active'"
 
 
-class SchemaVersionError(RuntimeError):
-    """The store was written by a newer aleph than this one."""
-
-
 def _migrate(conn: sqlite3.Connection) -> None:
     """Bring the store up to :data:`SCHEMA_VERSION`.
 
@@ -573,7 +573,7 @@ _KEEP_DROP_DISPOSITIONS = ("supersede", "retracted")
 
 
 def _retracted_source_ids(cx: sqlite3.Connection) -> set[int]:
-    """Sources whose metadata marks them retracted (scientific domain)."""
+    """Sources whose metadata marks them retracted."""
     from .authority import is_retracted
     out = set()
     for row in cx.execute("SELECT source_id, domain, metadata FROM source_metadata"):
@@ -763,15 +763,34 @@ def _reopen_contradictions_for_concepts_tx(
     return _reopen_contradictions_tx(cx, [r["contradiction_id"] for r in rows], cause)
 
 
+def _invalid_spans(cx: sqlite3.Connection) -> list[dict]:
+    """Claims whose offsets select no text of their source. ``add_claim``
+    refuses them now, but stores written by earlier versions may hold some.
+    They are reported, never repaired: the intended quote is unknown."""
+    out = []
+    for src in cx.execute("SELECT id, content FROM sources"):
+        content = src["content"]
+        for c in cx.execute(
+            "SELECT id, span_start, span_end FROM claims WHERE source_id = ? ORDER BY id",
+            (src["id"],),
+        ):
+            start, end = c["span_start"], c["span_end"]
+            if not (0 <= start < end <= len(content) and content[start:end].strip()):
+                out.append({"kind": "claim_span_not_in_source", "claim_id": c["id"],
+                            "source_id": src["id"], "span_start": start, "span_end": end})
+    return out
+
+
 def check_invariants(cx: sqlite3.Connection) -> list[dict]:
     """Return every violation of the cascade invariants (empty list = clean).
 
     The invariant: nothing that is presented as current (a cached view, an
     active/attested concept, a resolved contradiction, a supersession)
     depends on a claim that is no longer active, or on a concept that is no
-    longer active/attested.
+    longer active/attested. Every claim's span must also select text of its
+    source.
     """
-    violations: list[dict] = []
+    violations: list[dict] = _invalid_spans(cx)
     claim_status = {
         r["id"]: r["status"] for r in cx.execute("SELECT id, status FROM claims")
     }
@@ -873,19 +892,23 @@ class Store:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(self.db_path)
         self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA foreign_keys = ON")
-        # WAL lets readers and writers coexist; busy_timeout makes concurrent
-        # writers wait instead of immediately erroring with `database is locked`.
-        # Both together are the minimum viable multi-agent story for SQLite.
-        self.conn.execute("PRAGMA journal_mode = WAL")
-        self.conn.execute("PRAGMA busy_timeout = 5000")
-        self.conn.executescript(SCHEMA)
-        _run_alters(self.conn)
-        self.fts_enabled = _init_fts(self.conn)
-        self.conn.commit()
-        _migrate(self.conn)
-        self.conn.commit()
-        self._init_locale(locale)
+        try:
+            self.conn.execute("PRAGMA foreign_keys = ON")
+            # WAL lets readers and writers coexist; busy_timeout makes concurrent
+            # writers wait instead of immediately erroring with `database is locked`.
+            # Both together are the minimum viable multi-agent story for SQLite.
+            self.conn.execute("PRAGMA journal_mode = WAL")
+            self.conn.execute("PRAGMA busy_timeout = 5000")
+            self.conn.executescript(SCHEMA)
+            _run_alters(self.conn)
+            self.fts_enabled = _init_fts(self.conn)
+            self.conn.commit()
+            _migrate(self.conn)
+            self.conn.commit()
+            self._init_locale(locale)
+        except BaseException:
+            self.conn.close()  # a refused store must not stay locked on Windows
+            raise
 
     # ---------- store config ----------
 
@@ -1016,7 +1039,7 @@ class Store:
 
         Unchanged content keeps its source (and claims) and drops any other
         rows at the path. Content identical to a source at another path is
-        refused before anything is removed (``ValueError``).
+        refused before anything is removed (:class:`DuplicateContent`).
         """
         sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
         with self.tx() as cx:
@@ -1027,7 +1050,7 @@ class Store:
                 "SELECT id FROM sources WHERE sha256 = ?", (sha,)
             ).fetchone()
             if same is not None and same["id"] not in old_ids:
-                raise ValueError(f"duplicate_content:{same['id']}")
+                raise DuplicateContent(same["id"])
             keep = same["id"] if same is not None else None
             removed_ids = [sid for sid in old_ids if sid != keep]
             removed_claims = 0
@@ -1289,7 +1312,14 @@ class Store:
         """Insert a claim. Its context window is computed from the source,
         and the fidelity checker runs on the proposition (else predicate +
         object, as written): any issue queues the claim for review in the
-        same transaction. Fidelity issues never refuse the write."""
+        same transaction. Fidelity issues never refuse the write.
+
+        The span must select non-blank text of the source: raises
+        :class:`SourceNotFound` or :class:`InvalidSpan` otherwise.
+
+        Cached views stay: a new claim takes no support away from them. They
+        may no longer be complete, so ``ingest`` and ``claim-add``, which feed
+        ``ask``, clear the cache themselves."""
         from .fidelity import check_fidelity, context_window
 
         canonical_subject = self.resolve_subject(subject)
@@ -1298,7 +1328,12 @@ class Store:
         canonical_predicate = self.normalize_subject(predicate)
         proposition = (proposition or "").strip() or None
         src = self.get_source(source_id)
-        content = src["content"] if src else ""
+        if src is None:
+            raise SourceNotFound(source_id)
+        content = src["content"]
+        if not (0 <= span_start < span_end <= len(content)
+                and content[span_start:span_end].strip()):
+            raise InvalidSpan(source_id, span_start, span_end, len(content))
         c_start, c_end = context_window(content, span_start, span_end)
         issues = check_fidelity(
             _fidelity_text(proposition, predicate, object_),
@@ -1645,8 +1680,9 @@ class Store:
         ).fetchone()
 
     def check_view_refs(self, claim_ids: list[int], concept_ids: list[int] = ()) -> None:
-        """Raise ``ValueError("<code>:<ids>")`` if a view may not cite these:
-        claims must be active, concepts active or attested."""
+        """Raise :class:`InactiveCitation` or :class:`UncitableConcept` if a
+        view may not cite these: claims must be active, concepts active or
+        attested."""
         if claim_ids:
             ph = ",".join("?" for _ in claim_ids)
             active = {
@@ -1657,26 +1693,29 @@ class Store:
             }
             inactive = sorted(set(claim_ids) - active)
             if inactive:
-                raise ValueError(
-                    "view_cites_inactive_claim:" + ",".join(map(str, inactive))
-                )
+                raise InactiveCitation(inactive)
         uncitable = []
         for kid in sorted(set(concept_ids)):
             row = self.get_concept(kid)
             if row is None or row["status"] not in ("active", "attested"):
                 uncitable.append(kid)
         if uncitable:
-            raise ValueError(
-                "view_cites_uncitable_concept:" + ",".join(map(str, uncitable))
-            )
+            raise UncitableConcept(uncitable)
 
     def cache_view(self, query: str, response: str, claim_ids: list[int],
                    concept_ids: list[int] = (),
                    verification: Optional[dict] = None) -> None:
         """Cache a view. Every cited claim must be active, and every cited
         concept active or attested: a view citing anything else would be stale
-        the moment it's written. ``verification`` records how the prose was
+        the moment it's written. IDs cited in ``response`` are indexed even if
+        missing from ``claim_ids`` / ``concept_ids``: a view must fall with
+        everything it cites. ``verification`` records how the prose was
         checked; this method only stores it."""
+        from .query import _parse_citations
+
+        cited = _parse_citations(response)
+        claim_ids = sorted(set(claim_ids) | {i for k, i in cited if k == "claim"})
+        concept_ids = sorted(set(concept_ids) | {i for k, i in cited if k == "concept"})
         qh = view_cache_key(query)
         self.check_view_refs(claim_ids, concept_ids)
         with self.tx() as cx:
@@ -1687,7 +1726,7 @@ class Store:
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (qh, query, response, json.dumps(claim_ids),
-                 json.dumps(sorted(set(concept_ids))), time.time(),
+                 json.dumps(concept_ids), time.time(),
                  None if verification is None
                  else json.dumps(verification, ensure_ascii=False)),
             )
@@ -2115,13 +2154,14 @@ class Store:
 
     # ---------- retract source ----------
 
-    def retract_source(self, source_id: int) -> int:
-        """Mark all active claims from this source as status='retracted'.
-        Mark dependent concepts stale. Invalidate views citing those claims.
-        Returns the number of claims transitioned. Does NOT delete the source
-        (retraction is part of the record)."""
-        with self.tx() as cx:
-            return self._retract_source_claims_tx(cx, source_id)
+    def retract_source(self, source_id: int, reason: str) -> int:
+        """Retract a source of any domain, recording ``reason``, and run the
+        cascade on its claims. The source itself stays: retraction is part of
+        the record. Returns the number of claims retracted. Reversible with
+        :func:`aleph.authority.unretract_source`."""
+        from .authority import retract_source
+
+        return retract_source(self, source_id, reason)["claims_retracted"]
 
     def _retract_source_claims_tx(self, cx: sqlite3.Connection, source_id: int) -> int:
         """:meth:`retract_source` inside an open transaction."""
@@ -2453,6 +2493,12 @@ class Store:
             (sense_id,),
         ).fetchall()
         return [r["claim_id"] for r in rows]
+
+    def __enter__(self) -> "Store":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
 
     def close(self) -> None:
         self.conn.close()
