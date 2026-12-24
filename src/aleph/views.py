@@ -16,37 +16,22 @@ import re
 from typing import Optional
 
 from .db import Store
-from .query import _ABBREVIATIONS, CITE_RE, _parse_citations
+from .query import CITE_RE, _parse_citations, _split_sentences
 from .verifier import SUPPORTED, UNCERTAIN, UNSUPPORTED, LayeredVerifier
 
 UNCITED = "UNCITED"
 _SEVERITY = {SUPPORTED: 0, UNCERTAIN: 1, UNSUPPORTED: 2}
 
 _LIST_MARKER = re.compile(r"^\s*(?:(?:[#>*+-]+|\d+[.)])\s+)+")
-_SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-ZÀ-ÖØ-Þ\[])")
-_LEADING_CITATIONS = re.compile(rf"^(?:{CITE_RE.pattern}[\s.;,]*)+")
 
 
 def split_view(text: str) -> list[str]:
     """Sentences of a view, one line at a time so that an uncited bullet can't
     borrow the next bullet's citation. Splitting too much is the safe side: a
-    stray fragment is UNCITED, while a missed split hides an uncited sentence.
-    Citations written after the full stop go back to the sentence they follow."""
+    stray fragment is UNCITED, while a missed split hides an uncited sentence."""
     out: list[str] = []
     for line in text.splitlines():
-        parts: list[str] = []
-        for part in _SENTENCE_BREAK.split(_LIST_MARKER.sub("", line).strip()):
-            lead = _LEADING_CITATIONS.match(part)
-            if lead and parts:
-                parts[-1] += " " + lead.group(0).strip()
-                part = part[lead.end():]
-            if not part.strip():
-                continue
-            if parts and parts[-1].endswith(_ABBREVIATIONS):
-                parts[-1] += " " + part
-            else:
-                parts.append(part)
-        out += parts
+        out += _split_sentences(_LIST_MARKER.sub("", line))
     # keep only what says something: not table rules, not bare citations
     return [s for s in out if re.search(r"[^\W_]", CITE_RE.sub("", s))]
 

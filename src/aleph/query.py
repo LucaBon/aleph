@@ -340,22 +340,36 @@ _ABBREVIATIONS = (
 )
 
 
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?])(\s+)(?=[A-ZÀ-ÖØ-Þ\[])")
+_LEADING_CITATIONS = re.compile(rf"^(?:{CITE_RE.pattern}[\s.;,]*)+")
+
+
 def _split_sentences(text: str) -> list[str]:
-    # rough sentence split that preserves markdown structure
-    # split on sentence terminators followed by whitespace+capital, keeping the terminator
-    raw = re.split(r"(?<=[.!?])\s+(?=[A-Z\[])", text.strip())
-    merged: list[str] = []
-    for s in raw:
-        s = s.strip()
-        if not s:
+    """Rough sentence split that preserves markdown structure. Citations
+    written after the full stop go back to the sentence they follow, so each
+    sentence is checked against its own citations. Citations that open a new
+    line stay with that line's text, unless they are alone on it."""
+    # the break is captured, so pieces alternate sentence, whitespace, sentence...
+    pieces = _SENTENCE_BREAK.split(text.strip())
+    out: list[str] = []
+    for i in range(0, len(pieces), 2):
+        part = pieces[i]
+        opens_line = i > 0 and "\n" in pieces[i - 1]
+        lead = _LEADING_CITATIONS.match(part)
+        if lead and out and (
+            not opens_line or "\n" in lead.group(0) or lead.end() == len(part)
+        ):
+            out[-1] += " " + lead.group(0).strip()
+            part = part[lead.end():]
+        part = part.strip()
+        if not part:
             continue
-        # if the previous fragment ended in a known abbreviation, the split was
-        # spurious — glue this fragment back onto it
-        if merged and any(merged[-1].endswith(abbr) for abbr in _ABBREVIATIONS):
-            merged[-1] = merged[-1] + " " + s
+        # a break after a known abbreviation was spurious: glue it back
+        if out and out[-1].endswith(_ABBREVIATIONS):
+            out[-1] += " " + part
         else:
-            merged.append(s)
-    return merged
+            out.append(part)
+    return out
 
 
 def _parse_citations(sentence: str) -> list[tuple[str, int]]:
