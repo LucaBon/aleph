@@ -232,7 +232,7 @@ Le dimensioni sono relative (S, M, L): mancano le basi per una stima in giorni.
 
 ### L0. Garanzie nella libreria (M) → Fase 4, parte
 
-> **Avanzamento, 24 dicembre 2026**: fatti citazioni e ID in `Store`, ritiro unico, errori tipizzati sul percorso principale, `anthropic` facoltativo, correzioni Windows. La tabella dei fatti verificati descrive lo stato precedente. Mancano lo stato `unverified`, l'invalidazione dei claim citati ma non mostrati in `ask`, licenza, nome, sdist e una CI verde.
+> **Avanzamento, 24 dicembre 2026**: fatti citazioni e ID in `Store`, ritiro unico, errori tipizzati sul percorso principale, `anthropic` facoltativo, correzioni Windows con CI verde, stato `unverified`, decadenza delle risposte di `ask` con ogni claim citato. La tabella dei fatti verificati descrive lo stato precedente. Mancano licenza, nome, sdist e URL (decisione 2).
 
 - **Contenuto:** controllo della citazione e degli ID citati in `Store`; un solo ritiro valido per ogni dominio; errori tipizzati; `anthropic` facoltativo; nessun effetto all'import; correzioni Windows; licenza, nome, sdist.
 - **Uscita:** i due casi "Accettata" della tabella iniziale hanno un test che ne impedisce il ritorno; `check()` segnala i claim con citazione vuota o fuori posto; CI verde su Linux e Windows; il wheel funziona in un ambiente vuoto.

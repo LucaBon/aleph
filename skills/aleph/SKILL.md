@@ -18,7 +18,7 @@ The user's sources are the source of truth. The database stores atomic `(subject
 The three workflows map to four measurable guarantees (numbers from [`benchmark/run.py`](../../benchmark/run.py)):
 
 - **Ingest** enforces the grounding invariant. Claims written via `claim-add` are refused unless their span is a verbatim substring of the source — this is what makes the verifier meaningful downstream.
-- **Ask** surfaces claims and synthesises a cited answer; you check each sentence against its span. `view-cache` then runs its own checks: it refuses sentences that state a number, date, unit or negation their citation doesn't, and asks who vouches for the ones it can't confirm.
+- **Ask** surfaces claims and synthesises a cited answer; you check each sentence against its span. `view-cache` then runs its own checks: it refuses sentences that state a number, date, unit or negation their citation doesn't, and labels the answer `unverified` if nobody vouches for the ones it can't confirm.
 - **Lint** detects cross-source contradictions and invalidates downstream views when they resolve. In the benchmark it catches **4/4 seeded contradictions** at 100% precision; and `source-remove` auto-invalidates every cached view that cited any claim from the removed source.
 
 Keep these numbers in mind: they're the reason the three workflows exist in this specific shape. Don't paraphrase the source in the span; don't skip the verifier; don't ignore lint output.
@@ -109,7 +109,8 @@ Every interaction is one of: **ingest**, **ask**, or **lint**. They are all driv
    ```
    aleph view-cache "<the question>" "<your final answer>" --attested-by "<who checked it>"
    ```
-   Claim and concept IDs are read from the citations in the answer. Without `--attested-by`, the command refuses the answer and lists every sentence it couldn't confirm. Pass it only after doing step 4 for each of those sentences: it records that you vouch for them.
+   Claim and concept IDs are read from the citations in the answer. Without `--attested-by`, an answer with sentences no check could confirm is stored as `unverified`, with the verdict on each sentence. Pass it only after doing step 4 for each of those sentences: it records that you vouch for them.
+   `view_already_checked` means an unverified answer would replace a checked or attested one: do step 4, then pass `--attested-by`.
    `view_sentence_unsupported` means a sentence states something its citation doesn't: rewrite or drop it. Add `--allow-flagged` only if you've read the span and the check is wrong; the sentence stays flagged in `view-get`.
 
 6. **Respond.** Give the user the answer. If any sentence cites multiple claims, that's fine — usually it means supporting detail across sources.

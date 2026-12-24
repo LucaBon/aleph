@@ -891,28 +891,45 @@ def cmd_contradiction_resolve(args, store: Store) -> int:
 
 # ---------- view cache ----------
 
+_UNVERIFIED_NOTE = ("unverified: no check confirmed every sentence of this view "
+                    "and nobody vouched for the rest; don't present it as verified")
+
+
+def _view_verification(row) -> dict:
+    """How a cached view was checked. Views stored without a record (by an
+    earlier version, or directly through ``Store.cache_view``) are unverified."""
+    return (json.loads(row["verification"] or "null")
+            or {"method": None, "status": "unverified"})
+
+
 def cmd_view_get(args, store: Store) -> int:
     row = store.get_cached_view(args.query)
     if not row:
         _ok({"cached": False})
         return 0
-    _ok({
+    verification = _view_verification(row)
+    data = {
         "cached": True,
         "query": row["query"],
         "response": row["response"],
         "claim_ids": json.loads(row["claim_ids"]),
         "concept_ids": json.loads(row["concept_ids"]),
         "generated_at": row["generated_at"],
-        "verification": json.loads(row["verification"] or "null")
-        or {"method": None, "status": "unverified"},
-    })
+        "verification": verification,
+    }
+    if verification.get("status") == "unverified":
+        data["note"] = _UNVERIFIED_NOTE
+    _ok(data)
     return 0
 
 
 def cmd_view_cache(args, store: Store) -> int:
     """Check an agent-written answer sentence by sentence, then cache it.
-    Sentences no check confirms need ``--attested-by``; sentences a check
-    rejects also need ``--allow-flagged``. Both stay visible in ``view-get``."""
+    If no check confirms a sentence, the view is stored as ``unverified``
+    unless ``--attested-by`` names who vouches for it. Sentences a check
+    rejects are refused without ``--attested-by`` and ``--allow-flagged``.
+    Each outcome stays visible in ``view-get``. An unverified view never
+    replaces one that was checked or attested."""
     from .query import _parse_citations
     from .verifier import SUPPORTED, UNSUPPORTED, default_entailer
     from .views import check_view, verification_record
@@ -944,13 +961,15 @@ def cmd_view_cache(args, store: Store) -> int:
                            "--allow-flagged with --attested-by WHO")
             return 1
         unconfirmed = [r for r in results if r["verdict"] != SUPPORTED]
-        if unconfirmed and not attested_by:
-            _err("view_not_verified",
-                 "no automatic check could confirm these sentences",
-                 sentences=unconfirmed,
-                 next_step="re-read each against its cited span (claim-get ID), "
-                           "then pass --attested-by WHO")
-            return 1
+        attest = ("re-read each unconfirmed sentence against its cited span "
+                  "(claim-get ID), then pass --attested-by WHO")
+        if record["status"] == "unverified":
+            existing = store.get_cached_view(args.query)
+            if existing and _view_verification(existing).get("status") != "unverified":
+                _err("view_already_checked",
+                     "an unverified view can't replace one that was checked or attested",
+                     sentences=unconfirmed, next_step=attest)
+                return 1
         store.cache_view(args.query, args.response, claim_ids, concept_ids, record)
     except InactiveCitation as e:
         _err(e.code, "a cached view may only cite active claims",
@@ -960,8 +979,11 @@ def cmd_view_cache(args, store: Store) -> int:
         _err(e.code, "a cached view may only cite active or attested concepts "
              "(see concept-attest)", uncitable_concept_ids=e.concept_ids)
         return 1
-    _ok({"cached": True, "claim_ids": claim_ids, "concept_ids": concept_ids,
-         "verification": record})
+    data = {"cached": True, "claim_ids": claim_ids, "concept_ids": concept_ids,
+            "verification": record}
+    if record["status"] == "unverified":
+        data.update(note=_UNVERIFIED_NOTE, next_step=attest)
+    _ok(data)
     return 0
 
 
@@ -2682,7 +2704,8 @@ def register_agent_commands(subparsers, common) -> set[str]:
     p.add_argument("--claim-ids", default="",
                    help="comma-separated claim ids used, besides those cited in the text")
     p.add_argument("--attested-by",
-                   help="who checked the sentences no automatic check could confirm")
+                   help="who checked the sentences no automatic check could confirm "
+                        "(without it, the view is stored as unverified)")
     p.add_argument("--allow-flagged", action="store_true",
                    help="with --attested-by: also accept sentences a check rejected "
                         "(they stay flagged in view-get)")

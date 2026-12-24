@@ -38,11 +38,50 @@ def aleph(tmp_path, capsys, monkeypatch):
     return run
 
 
-def test_unsupported_claim_is_refused_without_an_attestor(aleph):
+INVENTED = "Packs also power robots [claim:1]."
+
+
+def test_unconfirmed_view_is_stored_as_unverified(aleph):
     # The case that motivated the check: a real citation on an invented fact.
-    e = aleph("view-cache", Q, "Packs also power robots [claim:1].")
-    assert e["code"] == "view_not_verified"
-    assert e["details"]["sentences"][0]["verdict"] == "UNCERTAIN"
+    d = aleph("view-cache", Q, INVENTED)
+    assert d["verification"]["status"] == "unverified"
+    assert d["verification"]["attested_by"] is None
+    assert "--attested-by" in d["next_step"]
+    v = aleph("view-get", Q)
+    assert v["verification"]["status"] == "unverified"
+    assert v["verification"]["sentences"][0]["verdict"] == "UNCERTAIN"
+    assert "unverified" in v["note"]
+
+
+def test_blank_attestor_leaves_the_view_unverified(aleph):
+    d = aleph("view-cache", Q, INVENTED, "--attested-by", "  ")
+    assert d["verification"]["status"] == "unverified"
+
+
+def test_rejected_sentence_is_refused_not_stored_as_unverified(aleph):
+    for flags in ([], ["--allow-flagged"]):
+        e = aleph("view-cache", Q, "Packs retain 95% of capacity [claim:1].", *flags)
+        assert e["code"] == "view_sentence_unsupported"
+    assert aleph("view-get", Q) == {"cached": False}
+
+
+@pytest.mark.parametrize("text,flags,status", [
+    (f"{SPAN[:-1]} [claim:1].", [], "supported"),
+    (INVENTED, ["--attested-by", "me"], "attested"),
+    ("Packs retain 95% [claim:1].", ["--attested-by", "me", "--allow-flagged"], "flagged"),
+])
+def test_unverified_view_never_replaces_a_checked_one(aleph, text, flags, status):
+    aleph("view-cache", Q, text, *flags)
+    e = aleph("view-cache", Q, INVENTED)
+    assert e["code"] == "view_already_checked"
+    assert aleph("view-get", Q)["verification"]["status"] == status
+
+
+def test_unverified_view_can_be_replaced_and_falls_with_its_claim(aleph):
+    aleph("view-cache", Q, INVENTED)
+    aleph("view-cache", Q, "Packs power boats [claim:1].")
+    assert "boats" in aleph("view-get", Q)["response"]
+    aleph("source-retract", 1, "--reason", "wrong")
     assert aleph("view-get", Q) == {"cached": False}
 
 
@@ -74,8 +113,9 @@ def test_attesting_does_not_override_a_rejected_number(aleph):
 
 
 def test_uncited_sentence_is_reported(aleph):
-    e = aleph("view-cache", Q, f"{SPAN[:-1]} [claim:1].\n- Robots use them too")
-    assert [s["verdict"] for s in e["details"]["sentences"]] == ["UNCITED"]
+    d = aleph("view-cache", Q, f"{SPAN[:-1]} [claim:1].\n- Robots use them too")
+    assert d["verification"]["status"] == "unverified"
+    assert [s["verdict"] for s in d["verification"]["sentences"]] == ["SUPPORTED", "UNCITED"]
     assert aleph("view-cache", Q, "No citations.", "--claim-ids", "1",
                  "--attested-by", "me")["code"] == "view_has_no_citations"
 

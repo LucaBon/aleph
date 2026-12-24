@@ -3,9 +3,9 @@
 ``ask`` verifies its own prose with an LLM. In agent mode the caller writes the
 prose, so this module checks what can be checked without one: every sentence
 goes through the layered verifier's non-LLM layers against the claims and
-concepts it cites. Whatever they can't confirm needs a named attestor, and the
-per-sentence result is stored with the view, so "someone vouched for this" is
-never confused with "the span supports this".
+concepts it cites. Whatever they can't confirm is either vouched for by a named
+attestor or leaves the view ``unverified``. The per-sentence result is stored
+with the view, so neither is ever confused with "the span supports this".
 
 Sentence verdicts: SUPPORTED, UNSUPPORTED or UNCERTAIN (``aleph.verifier``),
 plus UNCITED for prose with no ``[claim:ID]`` / ``[concept:ID]``.
@@ -76,14 +76,15 @@ def check_view(store: Store, text: str, entailer=None) -> list[dict]:
 def verification_record(results: list[dict], attested_by: Optional[str]) -> dict:
     """What is stored with the view. ``status`` is ``supported`` (every sentence
     confirmed by a check), ``attested`` (the rest vouched for by
-    ``attested_by``) or ``flagged`` (also contains sentences a check rejected)."""
+    ``attested_by``), ``unverified`` (the rest vouched for by nobody) or
+    ``flagged`` (contains sentences a check rejected)."""
     verdicts = {r["verdict"] for r in results}
     if UNSUPPORTED in verdicts:
         status = "flagged"
     elif verdicts <= {SUPPORTED}:
         status = "supported"
     else:
-        status = "attested"
+        status = "attested" if attested_by else "unverified"
     return {"method": "agent", "status": status,
             "attested_by": None if status == "supported" else attested_by,
             "sentences": results}

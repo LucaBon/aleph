@@ -799,7 +799,10 @@ def check_invariants(cx: sqlite3.Connection) -> list[dict]:
     }
     citable = ("active", "attested")
 
-    for row in cx.execute("SELECT id, query, claim_ids, concept_ids FROM view_cache"):
+    from .query import _FLAGS_FOOTER, _parse_citations
+    for row in cx.execute(
+        "SELECT id, response, claim_ids, concept_ids FROM view_cache"
+    ):
         for cid in json.loads(row["claim_ids"] or "[]"):
             if claim_status.get(cid) != "active":
                 violations.append({"kind": "view_cites_inactive_claim", "view_id": row["id"],
@@ -808,6 +811,14 @@ def check_invariants(cx: sqlite3.Connection) -> list[dict]:
             concept_ids = json.loads(row["concept_ids"] or "[]")
         except (json.JSONDecodeError, TypeError):
             concept_ids = []
+        # An ID cited in the prose but missing from the index would let the
+        # view outlive that claim or concept.
+        indexed = {("claim", i) for i in json.loads(row["claim_ids"] or "[]")}
+        indexed |= {("concept", i) for i in concept_ids}
+        prose = row["response"].split(_FLAGS_FOOTER)[0]
+        for kind, ref in sorted(set(_parse_citations(prose)) - indexed):
+            violations.append({"kind": "view_citation_not_indexed", "view_id": row["id"],
+                               "ref": f"{kind}:{ref}"})
         for kid in concept_ids:
             if concept_status.get(kid) not in citable:
                 violations.append({"kind": "view_cites_uncitable_concept", "view_id": row["id"],

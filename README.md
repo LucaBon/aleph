@@ -300,8 +300,8 @@ report-json                      full diagnostic snapshot (JSON)
 # views + stats
 view-get QUERY                   cache lookup, with how each sentence was checked
 view-cache QUERY RESPONSE [--claim-ids CSV] [--attested-by WHO] [--allow-flagged]
-                                 checks each sentence, then caches; sentences no check
-                                 confirms need a named attestor
+                                 checks each sentence, then caches; if no check confirms
+                                 one and nobody vouches for it, the view is "unverified"
 cache-clear
 stats-json
 ```

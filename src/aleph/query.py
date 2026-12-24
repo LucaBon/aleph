@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from .db import Store, _statuses_sql, view_cache_key
+from .errors import InactiveCitation, UncitableConcept
 from .llm import LLM
 from .log import log
 from .retrieval import Retriever, default_retriever
@@ -751,10 +752,22 @@ def _cache_view(
 ) -> None:
     """Write to view_cache with the new hash, including concept_ids.
 
+    ``claim_ids`` and ``concept_ids`` are everything the prose cites. If one
+    is unknown or no longer citable the view isn't cached: it would be stale
+    as soon as it was written.
+
     ``considered_claim_ids`` (everything shown to the synthesizer) is not an
     invalidation index: the prose doesn't depend on uncited claims, so it is
     filtered to active claims when read instead."""
+    claim_ids, concept_ids = sorted(claim_ids), sorted(concept_ids)
     with store.tx():
+        try:
+            store.check_view_refs(claim_ids, concept_ids)
+        except (InactiveCitation, UncitableConcept) as e:
+            # An older view under this key would otherwise outlive the refresh.
+            store.conn.execute("DELETE FROM view_cache WHERE query_hash = ?", (query_hash,))
+            log("view_not_cached", level="warning", code=e.code, message=str(e))
+            return
         store.conn.execute(
             "INSERT OR REPLACE INTO view_cache "
             "(query_hash, query, response, claim_ids, concept_ids, generated_at, "
@@ -995,7 +1008,6 @@ def query(
     # split once: both verification and cache-key computation walk the sentences
     sentences = _split_sentences(answer)
     retrieved_ids = {r["id"] for r in claim_rows}
-    retrieved_concept_ids = {c["id"] for c in concept_rows}
 
     # 6. verifier pass: for each cited ref in each sentence, check grounding
     citations: list[Citation] = []
@@ -1043,27 +1055,22 @@ def query(
     # 7. annotate answer with verdicts
     annotated = _annotate_answer(answer, citations) if verify else answer
 
-    # cache-key claims = the ones the LLM actually cited (intersected with the
-    # retrieved set, so hallucinated IDs don't end up in the index). This keeps
-    # invalidation precise.
-    cited_claim_ids: set[int] = set()
-    cited_concept_ids: set[int] = set()
-    for sent in sentences:
-        for kind, cid in _parse_citations(sent):
-            if kind == "claim" and cid in retrieved_ids:
-                cited_claim_ids.add(cid)
-            elif kind == "concept" and cid in retrieved_concept_ids:
-                cited_concept_ids.add(cid)
-
-    claim_ids_used = sorted(cited_claim_ids)
-    concept_ids_used = sorted(cited_concept_ids)
+    # What the prose rests on: every existing claim or concept it cites, shown
+    # to the synthesizer or not. IDs that don't exist are left out here, and
+    # keep the view out of the cache (see _cache_view).
+    cited = {ref for sent in sentences for ref in _parse_citations(sent)}
+    claim_ids_used = sorted(
+        i for k, i in cited if k == "claim" and store.get_claim(i) is not None)
+    concept_ids_used = sorted(
+        i for k, i in cited if k == "concept" and store.get_concept(i) is not None)
 
     # 8. cache (refreshed even under use_cache=False; only a non-default
     # view stays out of it)
     if default_view:
         _cache_view(
             store, cache_hash, question, annotated,
-            claim_ids_used, concept_ids_used, sorted(retrieved_ids),
+            [i for k, i in cited if k == "claim"],
+            [i for k, i in cited if k == "concept"], sorted(retrieved_ids),
         )
 
     return QueryResult(
@@ -1073,7 +1080,7 @@ def query(
         claim_ids_used=claim_ids_used,
         concept_ids_used=concept_ids_used,
         from_cache=False,
-        claim_ids_unused=sorted(retrieved_ids - cited_claim_ids),
+        claim_ids_unused=sorted(retrieved_ids - set(claim_ids_used)),
         counter_evidence=counter_evidence(store, claim_ids_used, context),
     )
 
@@ -1198,6 +1205,9 @@ def _aggregate_verdict(verdicts) -> str:
     return worst
 
 
+_FLAGS_FOOTER = "\n\n---\n**Verifier flags:**"
+
+
 def _annotate_answer(answer: str, citations: list[Citation]) -> str:
     """Append a warning footer listing every non-GROUNDED per-ref verdict.
 
@@ -1207,7 +1217,7 @@ def _annotate_answer(answer: str, citations: list[Citation]) -> str:
     flagged = [c for c in citations if c.verdict != "GROUNDED"]
     if not flagged:
         return answer
-    lines = ["\n\n---", "**Verifier flags:**"]
+    lines = [_FLAGS_FOOTER]
     for c in flagged:
         # prefer per-ref detail when available
         if c.per_ref:
