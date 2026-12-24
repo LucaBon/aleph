@@ -160,7 +160,7 @@ The contradiction-scaling work is conditional on Phase 4 keeping contradictions 
 - **Counter-evidence check** (`query.counter_evidence`; the agent-mode command is `counter-evidence --claim-ids`): the uncited side of any live conflict (open, `dispute` or `gap`) involving a cited claim. It is computed on every read, applying the query's context filter and skipping pairs with differing predicate senses. So it reflects later changes to the counter claims without invalidating the view.
 - **Hybrid retrieval** (`HybridRetriever`, reciprocal rank fusion with k=60; `ALEPH_RETRIEVER=hybrid` fuses FTS with embeddings) and a **retrieval eval** (`python -m citefall.retrieval_eval`, [benchmark/retrieval_eval/](../benchmark/retrieval_eval/)).
   - The query sets carry **draft** labels.
-  - On a local store built from `corpus/` (agent-extracted claims; the store isn't in the repo), recall@10 is 0.79 for FTS and 0.73 for keyword. The labels are draft.
+  - On a local store built from `corpus/` (agent-extracted claims; the store isn't in the repo), recall@10 is 0.79 for FTS and 0.73 for keyword. The labels are draft, and the numbers predate the removal of three texts from `corpus/`.
   - The embedding and hybrid retrievers haven't been run: they need the `embeddings` extra.
 - **Deferred:** predicate blocking, the stricter pre-filter, and review-queue routing for detected contradictions. They wait on the Phase 4 core decision, per the sequencing notes.
 

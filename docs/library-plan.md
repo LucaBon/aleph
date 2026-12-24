@@ -184,7 +184,7 @@ L'MCP ridotto si discosta dalla Fase 5, che prevede di esporre l'intera superfic
 - file `LICENSE` MIT: fatto, esclusi i testi in `corpus/`;
 - URL del progetto corretti;
 - `py.typed`, changelog, versione letta da un solo punto;
-- **sdist ripulito:** fatto, esclude `corpus/`, `CLAUDE.md` e `skills/`. Resta la questione del repository: il corpus contiene testi di terzi, tra cui un commento di Brocardi: i diritti di ridistribuzione non sono stati verificati, e il repository è già pubblico;
+- **sdist ripulito:** fatto, esclude `corpus/`, `CLAUDE.md` e `skills/`. Nel repository, il commento di Brocardi e le due sintesi dottrinali sono sostituiti da link in `corpus/manifest.json`; restano nella cronologia Git;
 - README coerente: il comando di installazione è corretto, ma mostra ancora l'ingest di `*.pdf`, che non è supportato;
 - pubblicazione da GitHub Actions con *trusted publishing*, prima su TestPyPI.
 
@@ -232,7 +232,7 @@ Le dimensioni sono relative (S, M, L): mancano le basi per una stima in giorni.
 
 ### L0. Garanzie nella libreria (M) → Fase 4, parte
 
-> **Avanzamento, 24 dicembre 2026**: fatti citazioni e ID in `Store`, ritiro unico, errori tipizzati sul percorso principale, `anthropic` facoltativo, correzioni Windows con CI verde, stato `unverified`, decadenza delle risposte di `ask` con ogni claim citato. La tabella dei fatti verificati descrive lo stato precedente. Fatti anche il nome `citefall`, gli URL, la licenza e lo sdist. Resta da decidere su `corpus/` nel repository (decisione 2).
+> **Avanzamento, 24 dicembre 2026**: fatti citazioni e ID in `Store`, ritiro unico, errori tipizzati sul percorso principale, `anthropic` facoltativo, correzioni Windows con CI verde, stato `unverified`, decadenza delle risposte di `ask` con ogni claim citato. La tabella dei fatti verificati descrive lo stato precedente. Fatti anche il nome `citefall`, gli URL, la licenza e lo sdist. I tre testi di commento in `corpus/` sono sostituiti da link. Resta il controllo dei marchi.
 
 - **Contenuto:** controllo della citazione e degli ID citati in `Store`; un solo ritiro valido per ogni dominio; errori tipizzati; `anthropic` facoltativo; nessun effetto all'import; correzioni Windows; licenza, nome, sdist.
 - **Uscita:** i due casi "Accettata" della tabella iniziale hanno un test che ne impedisce il ritorno; `check()` segnala i claim con citazione vuota o fuori posto; CI verde su Linux e Windows; il wheel funziona in un ambiente vuoto.
@@ -292,7 +292,7 @@ Fermarsi significa pubblicare i risultati, correggere i difetti noti e tenere Al
 ## Decisioni che spettano a te
 
 1. **La promessa. Decisa il 24 dicembre 2026:** libreria che segue l'impatto dei cambiamenti sulle risposte. `ask` e il resto restano sperimentali. Restano aperte la 2 e la 5.
-2. **Nome e pubblicazione.** `claimlayer`, approvato il 24 dicembre 2026, è stato poi scartato: esiste un prodotto molto vicino (§5). **Il nome è `citefall`, deciso lo stesso giorno.** Resta aperto cosa fare dei testi di terzi in `corpus/`, già pubblici?
+2. **Nome e pubblicazione.** `claimlayer`, approvato il 24 dicembre 2026, è stato poi scartato: esiste un prodotto molto vicino (§5). **Il nome è `citefall`, deciso lo stesso giorno.** I tre testi di commento in `corpus/` sono stati tolti e sostituiti da link; la cronologia Git non è stata riscritta.
 3. **Due regole da modificare. Approvate il 24 dicembre 2026.** Si possono salvare risposte `unverified`, sempre etichettate come tali; le frasi respinte da un controllo restano rifiutate. Il ritiro vale per ogni tipo di fonte, con un motivo registrato. `CLAUDE.md` va aggiornato insieme al codice.
 4. **Il tuo tempo per la porta A. Deciso il 24 dicembre 2026:** farai le 10 conversazioni prima della nuova API, con [questa traccia](interview-guide.md). Soglie confermate lo stesso giorno: 4 o più casi concreti su 10 per continuare, 2 o 3 per un solo ciclo di altre 5 conversazioni, 0 o 1 per fermarsi a L0.
 5. **Risorse per le prove.** Chi etichetta i dati, e qual è il tetto di spesa per le API?

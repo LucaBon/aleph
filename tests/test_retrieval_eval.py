@@ -102,7 +102,7 @@ def test_ground_truth_store_holds_every_claim(tmp_path):
 
 def test_corpus_queries_point_at_real_spans():
     queries = load_queries(CORPUS_QUERIES)
-    assert len(queries) >= 15
+    assert len(queries) >= 14
     for q in queries:
         for spec in q["relevant"]:
             text = (ROOT / spec["source"]).read_text(encoding="utf-8")

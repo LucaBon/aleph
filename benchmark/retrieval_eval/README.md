@@ -9,9 +9,9 @@ There are two query files. Every label in both is `"labeler": "draft:claude"`: C
 | File | Queries | Runs against | Use |
 |---|---|---|---|
 | `benchmark_queries.jsonl` | 7 | the 12 hand-written claims in `benchmark/ground_truth.json` (`--from-ground-truth`) | CI smoke test of the harness. It saturates: every retriever scores 1.0 at k=5 |
-| `corpus_queries.jsonl` | 17 | a store built from `corpus/` (Italian criminal law) | Draft of the real eval. Most queries paraphrase rather than repeat the claim's words |
+| `corpus_queries.jsonl` | 14 | a store built from `corpus/` (Italian criminal law) | Draft of the real eval. Most queries paraphrase rather than repeat the claim's words |
 
-On a local store built from `corpus/` (198 claims; the store isn't in the repo), with k=10 on draft labels:
+On a local store built from `corpus/` (198 claims; the store isn't in the repo), with k=10 on draft labels. These numbers predate the removal of three commentary texts from `corpus/` (2026-12-24): they were measured on 17 queries, of which 3 were dropped and 2 lost a relevant claim, so they can't be reproduced from the current files.
 
 | Retriever | Mean recall@10 | Hit rate |
 |---|---|---|

@@ -227,9 +227,8 @@
     "domain": "legal_doctrine",
     "authority_hint": "doctrine",
     "retrieved_at": "2026-04-23T10:50:00Z",
-    "status": "ok",
-    "notes": "fetched-summary-only; verbatim not available — archivio DPC raggiunto solo parzialmente. File assemblato da più fonti aperte (archiviodpc, Sistema Penale, rapportoantigone, Giappichelli) con principi dottrinali consolidati sul femminicidio come fattispecie penale, compresa la novella 2025 (art. 577-bis c.p.).",
-    "bytes": 5197
+    "status": "link_only",
+    "notes": "Text removed from the repository on 2026-12-24 (third-party rights not verified); follow the url. Original note: fetched-summary-only; verbatim not available — archivio DPC raggiunto solo parzialmente. File assemblato da più fonti aperte (archiviodpc, Sistema Penale, rapportoantigone, Giappichelli) con principi dottrinali consolidati sul femminicidio come fattispecie penale, compresa la novella 2025 (art. 577-bis c.p.)."
   },
   {
     "slug": "istat-violenza-donne",
@@ -249,9 +248,8 @@
     "domain": "legal_doctrine",
     "authority_hint": "doctrine",
     "retrieved_at": "2026-04-23T10:52:00Z",
-    "status": "ok",
-    "notes": "Analisi comparata composta da più fonti aperte: Sistema Penale (Battistoni), Questione Giustizia (Di Nicola Travaglini), tesi Unipd e Unito; include richiami verbatim ai casi common law Lavallee (CAN) e Norman (US).",
-    "bytes": 6572
+    "status": "link_only",
+    "notes": "Text removed from the repository on 2026-12-24 (third-party rights not verified); follow the url. Original note: Analisi comparata composta da più fonti aperte: Sistema Penale (Battistoni), Questione Giustizia (Di Nicola Travaglini), tesi Unipd e Unito; include richiami verbatim ai casi common law Lavallee (CAN) e Norman (US)."
   },
   {
     "slug": "brocardi-577-commento",
@@ -260,8 +258,7 @@
     "domain": "legal_doctrine",
     "authority_hint": "doctrine",
     "retrieved_at": "2026-04-23T10:50:00Z",
-    "status": "ok",
-    "notes": "Commento dottrinale verbatim con oltre 25 massime di Cassazione citate integralmente (premeditazione, mezzi insidiosi, rapporto di coniugio, motivi abietti/futili, crudeltà, questioni di costituzionalità, inclusa la sent. Corte Cost. 197/2023).",
-    "bytes": 10270
+    "status": "link_only",
+    "notes": "Text removed from the repository on 2026-12-24 (third-party rights not verified); follow the url. Original note: Commento dottrinale verbatim con oltre 25 massime di Cassazione citate integralmente (premeditazione, mezzi insidiosi, rapporto di coniugio, motivi abietti/futili, crudeltà, questioni di costituzionalità, inclusa la sent. Corte Cost. 197/2023)."
   }
 ]

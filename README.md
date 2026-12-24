@@ -389,4 +389,4 @@ Borges's story: a single point containing all points. A knowledge base is the in
 
 ## License
 
-[MIT](LICENSE). It covers the code and documentation, not the texts in `corpus/`: those are test sources written by third parties, and their rights stay with their owners.
+[MIT](LICENSE). It covers the code and documentation, not the texts in `corpus/`: those are test sources written by third parties, and their rights stay with their owners. Commentary is listed in `corpus/manifest.json` by link only.

@@ -68,7 +68,7 @@ Note: [P1.5](improvement-proposals.md#p15---compact-mode-on-claim-by-subject-and
 ### P1.B — Near-duplicate claim clustering in retrieval
 **[NEW]** **type: improvement**
 
-`claim-search "coniuge" -k 15` returned claim 26 (from [corpus/art-577-cp.txt](../corpus/art-577-cp.txt)) and claim 174 (from [corpus/brocardi-577-commento.txt](../corpus/brocardi-577-commento.txt)) both asserting essentially the same fact ("ergastolo if omicidio against coniuge") from different sources, each at confidence 0.95. The agent has to notice the overlap; the retriever doesn't flag it.
+`claim-search "coniuge" -k 15` returned claim 26 (from [corpus/art-577-cp.txt](../corpus/art-577-cp.txt)) and claim 174 (from `corpus/brocardi-577-commento.txt`, since removed) both asserting essentially the same fact ("ergastolo if omicidio against coniuge") from different sources, each at confidence 0.95. The agent has to notice the overlap; the retriever doesn't flag it.
 
 Two options:
 1. Cluster post-hoc on `(normalize(subject), normalize(predicate), shingles(object))` Jaccard ≥ threshold, return the representative + `duplicates: [ids]` so disposition-grouping ([query.py](../src/citefall/query.py)) can surface "this is the consensus across N sources" rather than counting it as N supporting votes.
