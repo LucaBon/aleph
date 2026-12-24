@@ -7,7 +7,7 @@ concepts it cites. Whatever they can't confirm is either vouched for by a named
 attestor or leaves the view ``unverified``. The per-sentence result is stored
 with the view, so neither is ever confused with "the span supports this".
 
-Sentence verdicts: SUPPORTED, UNSUPPORTED or UNCERTAIN (``aleph.verifier``),
+Sentence verdicts: SUPPORTED, UNSUPPORTED or UNCERTAIN (``citefall.verifier``),
 plus UNCITED for prose with no ``[claim:ID]`` / ``[concept:ID]``.
 """
 from __future__ import annotations

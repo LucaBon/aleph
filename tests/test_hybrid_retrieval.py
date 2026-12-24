@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from aleph.retrieval import HybridRetriever, default_retriever
+from citefall.retrieval import HybridRetriever, default_retriever
 
 
 class Listed:
@@ -67,7 +67,7 @@ def test_needs_at_least_one_retriever():
 
 
 def test_env_selects_hybrid_and_reports_missing_embeddings(tmp_path, monkeypatch):
-    from aleph.db import Store
+    from citefall.db import Store
     store = Store(tmp_path / "t.db")
     monkeypatch.setenv("ALEPH_RETRIEVER", "hybrid")
     try:

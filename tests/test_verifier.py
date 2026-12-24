@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from aleph.verifier import (
+from citefall.verifier import (
     SUPPORTED, UNCERTAIN, UNSUPPORTED, LayeredVerifier, baseline_verdict,
 )
 
@@ -167,7 +167,7 @@ class AskLLM:
 
 
 def _ask_store(tmp_path):
-    from aleph.db import Store
+    from citefall.db import Store
     store = Store(tmp_path / "q.db")
     sid = store.add_source("t.txt", SPAN)
     cid = store.add_claim(sid, "model s pack", "retains", "about 90% capacity",
@@ -176,7 +176,7 @@ def _ask_store(tmp_path):
 
 
 def test_ask_with_layered_verifier_flags_what_the_baseline_accepts(tmp_path):
-    from aleph.query import query
+    from citefall.query import query
     store, cid = _ask_store(tmp_path)
     llm = AskLLM(f"Model S packs retain about 80% of their capacity [claim:{cid}].")
     try:
@@ -194,7 +194,7 @@ def test_ask_with_layered_verifier_flags_what_the_baseline_accepts(tmp_path):
 
 
 def test_ask_layered_uncertain_is_its_own_flag(tmp_path):
-    from aleph.query import query
+    from citefall.query import query
     store, cid = _ask_store(tmp_path)
     llm = AskLLM(f"Packs age slowly [claim:{cid}].")
     try:
@@ -246,8 +246,8 @@ def test_a_fragment_of_the_span_is_never_deterministically_supported(span, sente
 
 
 def test_multi_citation_sentence_checks_numbers_against_all_cited_spans(tmp_path):
-    from aleph.db import Store
-    from aleph.query import query
+    from citefall.db import Store
+    from citefall.query import query
     # Separate paragraphs, so neither claim's context window holds the other.
     text = "Alpha weighs 5 kg.\n\nBeta weighs 7 kg."
     store = Store(tmp_path / "m.db")
@@ -264,7 +264,7 @@ def test_multi_citation_sentence_checks_numbers_against_all_cited_spans(tmp_path
 
 
 def test_layered_and_default_ask_do_not_share_cached_views(tmp_path):
-    from aleph.query import query
+    from citefall.query import query
     store, cid = _ask_store(tmp_path)
     llm = AskLLM(f"Model S packs retain about 80% of their capacity [claim:{cid}].")
     try:
@@ -282,7 +282,7 @@ def test_layered_and_default_ask_do_not_share_cached_views(tmp_path):
 
 
 def test_cross_encoder_reads_label_order_from_the_model():
-    from aleph.verifier import CrossEncoderEntailer
+    from citefall.verifier import CrossEncoderEntailer
     e = CrossEncoderEntailer.__new__(CrossEncoderEntailer)
     e.model = type("M", (), {
         "config": type("C", (), {"id2label": {0: "ENTAILMENT", 1: "neutral", 2: "contradiction"}})(),

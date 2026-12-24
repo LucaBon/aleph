@@ -115,7 +115,7 @@ The key asymmetry: **the left side is permanent and deterministic; the right sid
 No API key. The agent — Claude Code or any comparable coding agent — *is* the LLM. Aleph becomes a set of deterministic CLI commands the agent drives. The agent reads files, decides on claims, persists them; later reads claims and composes cited answers.
 
 ```bash
-pip install aleph-kb          # no ANTHROPIC_API_KEY needed for agent mode
+pip install git+https://github.com/LucaBon/aleph   # not on PyPI yet; no ANTHROPIC_API_KEY needed for agent mode
 cp -r skills/aleph ~/.claude/skills/   # or wherever your agent looks for skills
 ```
 
@@ -182,7 +182,7 @@ aleph provenance 148                  # full chain for one claim
 aleph report --format markdown        # one-shot diagnostic snapshot
 ```
 
-For CI, smoke tests, or offline work against the full LLM-gated pipeline (ingest, ask, contradiction-scan, concept-validate, …), set `ALEPH_LLM_FIXTURES=path/to/fixtures.json` or pass `--mock-llm path/to/fixtures.json`. The [`MockLLM`](src/aleph/llm.py) adapter reads canned responses keyed by system/user prompt substrings or sha256 hashes.
+For CI, smoke tests, or offline work against the full LLM-gated pipeline (ingest, ask, contradiction-scan, concept-validate, …), set `ALEPH_LLM_FIXTURES=path/to/fixtures.json` or pass `--mock-llm path/to/fixtures.json`. The [`MockLLM`](src/citefall/llm.py) adapter reads canned responses keyed by system/user prompt substrings or sha256 hashes.
 
 ### Mode 2: Direct API
 
@@ -358,15 +358,15 @@ Four more objections (claim extraction itself hallucinates, keyword retrieval wo
 
 ## Extending it
 
-- **Different LLM provider (API mode)** — rewrite `src/aleph/llm.py`. Keep `complete` and `complete_json`.
+- **Different LLM provider (API mode)** — rewrite `src/citefall/llm.py`. Keep `complete` and `complete_json`.
 - **Different agent** — any tool-calling agent that can run CLI commands can drive aleph. The SKILL.md is just markdown documentation; translate it to any agent's skill/memory format.
-- **Better retrieval** — subclass `Retriever` in `src/aleph/retrieval.py` and pass it into `query()` via the `retriever=` parameter, or make your class the default in `default_retriever(store)`. FTS5 (BM25) is the built-in default; plug in embeddings (`sentence-transformers` + FAISS) the same way. The rest of the pipeline doesn't care.
+- **Better retrieval** — subclass `Retriever` in `src/citefall/retrieval.py` and pass it into `query()` via the `retriever=` parameter, or make your class the default in `default_retriever(store)`. FTS5 (BM25) is the built-in default; plug in embeddings (`sentence-transformers` + FAISS) the same way. The rest of the pipeline doesn't care.
 - **PDFs and HTML** — have the agent convert to text before calling `source-add`, or extend `ingest_paths` for API mode. The only requirement is UTF-8 text with stable character offsets.
 - **Postgres backend** — `Store` is the only class that knows about SQLite; the schema ports over directly for multi-user deployments. Keep `clear_cache` / cascade semantics and the two `_invalidate_cache_for_*` helpers intact.
 
 ## Distribution plan
 
-- **Individuals** — `pip install aleph-kb`, drop the skill folder in your agent's skills directory, point at a folder of notes. Under five minutes.
+- **Individuals** — `pip install git+https://github.com/LucaBon/aleph`, drop the skill folder in your agent's skills directory, point at a folder of notes. Under five minutes.
 - **Small teams** — check `aleph.db` into git-lfs, or share via rsync. Because claims carry provenance and views are ephemeral, merge conflicts reduce to last-write-wins on claims; views regenerate.
 - **Enterprise** — port `Store` to Postgres, put the CLI behind an API, integrate with existing auth. The claim model is the contribution; the storage substrate is interchangeable.
 - **Offline / private** — agent mode with a local model (Claude Code with a local backend, or any OSS agent). Nothing in the core depends on the network.
@@ -374,7 +374,7 @@ Four more objections (claim extraction itself hallucinates, keyword retrieval wo
 ## Known limitations of this MVP
 
 - **Retrieval** defaults to FTS5 (BM25) with a LIKE fallback. An `EmbeddingRetriever` is available (`pip install sentence-transformers`) with per-claim vector caching in the `claim_embeddings` table; select it via `ALEPH_RETRIEVER=embedding` or by passing `retriever=` to `query()`. New backends only need the single-method `Retriever` protocol.
-- **Subject normalization** ships English (default) and Italian (`--locale it`). Additional locales slot in by implementing the `Normalizer` protocol in [`src/aleph/normalization.py`](src/aleph/normalization.py) and registering them in `NORMALIZERS`. Switching the locale of an existing store is a deliberate migration (existing aliases were normalized under the old rules).
+- **Subject normalization** ships English (default) and Italian (`--locale it`). Additional locales slot in by implementing the `Normalizer` protocol in [`src/citefall/normalization.py`](src/citefall/normalization.py) and registering them in `NORMALIZERS`. Switching the locale of an existing store is a deliberate migration (existing aliases were normalized under the old rules).
 - **Aliases are not undoable** by a single command; to reverse an alias, re-alias manually or edit the `subject_aliases` table. This is a design choice: aliasing is a commitment.
 - **Entity resolution is lexical** by default. For cases normalization can't catch, aliases are the tool. A fuller embedding-based entity resolution sits on top of `EmbeddingRetriever`.
 - **Concepts cannot cite concepts** (v1). Supports must be claims; concept-of-concept requires a schema extension.

@@ -21,11 +21,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from aleph.db import Store  # noqa: E402
-from aleph.ingest import ingest_file  # noqa: E402
-from aleph.lint import lint as lint_cmd  # noqa: E402
-from aleph.llm import LLM  # noqa: E402
-from aleph.query import query as query_cmd  # noqa: E402
+from citefall.db import Store  # noqa: E402
+from citefall.ingest import ingest_file  # noqa: E402
+from citefall.lint import lint as lint_cmd  # noqa: E402
+from citefall.llm import LLM  # noqa: E402
+from citefall.query import query as query_cmd  # noqa: E402
 
 
 def main() -> int:

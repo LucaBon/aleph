@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from aleph.db import SCHEMA_VERSION
+from citefall.db import SCHEMA_VERSION
 
 
 def _exec(db, *args):
@@ -1570,7 +1570,7 @@ def tier9_predicate_alias_regression():
             "--domain", "*", "increase", "elevate")
         # resolve from a random domain
         # Use the Store directly via Python to confirm (CLI doesn't expose resolve)
-        from aleph.db import Store as _Store
+        from citefall.db import Store as _Store
         s = _Store(db)
         try:
             assert s.resolve_predicate("increase", domain="legal") == "elevate"
@@ -1768,8 +1768,8 @@ def tier10_predicate_sense_regression():
             "--no-explicit")
 
         # contradictions.classify_pair must return None for these (different senses)
-        from aleph.db import Store as _Store
-        from aleph import contradictions as _ct
+        from citefall.db import Store as _Store
+        from citefall import contradictions as _ct
         s = _Store(db)
         try:
             a = s.get_claim(cBleed)

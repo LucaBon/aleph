@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "aleph-kb"
+name = "citefall"
 version = "0.1.0"
 description = "Stateless-view knowledge base for LLMs: atomic claims with source spans, verified on every read."
 readme = "README.md"
@@ -20,19 +20,19 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-# The default LLM adapter (aleph.LLM): API-mode `ingest` / `ask` / `lint` and
+# The default LLM adapter (citefall.LLM): API-mode `ingest` / `ask` / `lint` and
 # the LLM-calling agent commands. Everything else runs on the standard library.
 anthropic = [
     "anthropic>=0.40.0",
 ]
 # P2.3: optional embedding retriever (EmbeddingRetriever in retrieval.py).
-# Install with `pip install aleph-kb[embeddings]`.
+# Install with `pip install citefall[embeddings]`.
 embeddings = [
     "sentence-transformers>=2.2.0",
     "numpy>=1.24.0",
 ]
 # P2.1: YAML fixtures for MockLLM. JSON fixtures work without any extra
-# dependency; install YAML support with `pip install aleph-kb[yaml]`.
+# dependency; install YAML support with `pip install citefall[yaml]`.
 yaml = [
     "pyyaml>=6.0",
 ]
@@ -44,14 +44,14 @@ dev = [
 ]
 
 [project.scripts]
-aleph = "aleph.cli:main"
+aleph = "citefall.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/your-org/aleph"
-Issues = "https://github.com/your-org/aleph/issues"
+Homepage = "https://github.com/LucaBon/aleph"
+Issues = "https://github.com/LucaBon/aleph/issues"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/aleph"]
+packages = ["src/citefall"]
 
 [tool.pytest.ini_options]
 # `pytest` alone runs the property suite plus both e2e scripts and the

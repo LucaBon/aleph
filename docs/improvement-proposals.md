@@ -17,7 +17,7 @@ Scope estimates assume one focused engineer familiar with the codebase.
 
 **Problem.** Every other write uses `--flag` form (`claim-add --source-id N --subject … --span …`). Only `contradiction-add` takes positional args (`contradiction-add CLAIM_A CLAIM_B`). I wrote the wrapper assuming flags and had to fix it. New agent users will hit the same inconsistency.
 
-**Proposed change.** Accept both forms — keep positionals for back-compat, add `--claim-a` / `--claim-b` — or cut over to flags with a one-release deprecation warning. Code is in [`cmd_contradiction_add`](../src/aleph/agent_cli.py) around line 338.
+**Proposed change.** Accept both forms — keep positionals for back-compat, add `--claim-a` / `--claim-b` — or cut over to flags with a one-release deprecation warning. Code is in [`cmd_contradiction_add`](../src/citefall/agent_cli.py) around line 338.
 
 **Scope.** 30 minutes, including tests.
 
@@ -79,7 +79,7 @@ This keeps the honesty contract (you can't silently promote drafts) while giving
 
 ### P1.3 — Locale-aware subject normalization
 
-**Problem.** `normalize_subject` in [db.py](../src/aleph/db.py) applies English singularization rules (`-ies → -y`, `-sses → -ss`, trailing `-s` unless `-ss`/`-us`). For my Italian corpus this meant `articoli`, `coniugi`, `sentenze`, `aggravanti`, `attenuanti` were not collapsed — I had to seed 14 aliases by hand, and because claims were already in the canonical form when I ran alias-add, zero existing claims got rewritten. The alias mechanism is there to patch non-English normalization, but the gap is real.
+**Problem.** `normalize_subject` in [db.py](../src/citefall/db.py) applies English singularization rules (`-ies → -y`, `-sses → -ss`, trailing `-s` unless `-ss`/`-us`). For my Italian corpus this meant `articoli`, `coniugi`, `sentenze`, `aggravanti`, `attenuanti` were not collapsed — I had to seed 14 aliases by hand, and because claims were already in the canonical form when I ran alias-add, zero existing claims got rewritten. The alias mechanism is there to patch non-English normalization, but the gap is real.
 
 **Proposed change.** Introduce a `Normalizer` protocol with swappable implementations. Default stays `EnglishNormalizer`; add `ItalianNormalizer` with the common endings (`-i → -o` / `-a` for adjectives and nouns by gender, `-zioni → -zione`, `-ità → -ità`, apostrophe and dot handling).
 
@@ -143,7 +143,7 @@ aleph claim-by-subject "omicidio" --compact  # IDs + predicate + first 60 chars 
 
 ### P1.6 — Escape valve for cross-subject contradictions
 
-**Problem.** [`cmd_contradiction_add`](../src/aleph/agent_cli.py) rejects claim pairs whose subjects differ. The reasoning in the docstring ("almost certainly a bug in the caller's reasoning") is defensible as the default. But legitimate cross-subject regime contradictions exist: in my run, claim_31 (art. 577 c.3 pre-reform, subject=`omicidio`) and claim_148 (Corte Cost. 197/2023, subject=`femminicidio`) are in genuine doctrinal tension — the Constitutional decision struck down the art. 577 rule. I had to drop the pair.
+**Problem.** [`cmd_contradiction_add`](../src/citefall/agent_cli.py) rejects claim pairs whose subjects differ. The reasoning in the docstring ("almost certainly a bug in the caller's reasoning") is defensible as the default. But legitimate cross-subject regime contradictions exist: in my run, claim_31 (art. 577 c.3 pre-reform, subject=`omicidio`) and claim_148 (Corte Cost. 197/2023, subject=`femminicidio`) are in genuine doctrinal tension — the Constitutional decision struck down the art. 577 rule. I had to drop the pair.
 
 **Proposed change.** Add `--cross-subject --relation-kind <regime-supersedes | rule-limits-rule | doctrinal-cross-ref> --justification "<string>"` to `contradiction-add`. The cross-subject pair is recorded with a distinct flag in the contradiction row; `contradiction-list` can filter on it; `_group_by_disposition` in the query pipeline can choose whether to surface them (default: yes, but visually distinguished).
 
@@ -160,7 +160,7 @@ aleph claim-by-subject "omicidio" --compact  # IDs + predicate + first 60 chars 
 - `fetch_method`: enum `direct | distilled | ocr | transcription | pasted`
 - `provenance_notes`: free-text string
 
-Both optional. Validators in [authority.py](../src/aleph/authority.py) warn (not error) if `fetch_method != "direct"` and there's no `provenance_notes`. The query pipeline can surface "cited source is a distilled rendering" in the verifier-flags footer.
+Both optional. Validators in [authority.py](../src/citefall/authority.py) warn (not error) if `fetch_method != "direct"` and there's no `provenance_notes`. The query pipeline can surface "cited source is a distilled rendering" in the verifier-flags footer.
 
 **Scope.** Half a day for schema + validator extension; another half day to surface it in the synthesize/verify output.
 
@@ -172,7 +172,7 @@ Both optional. Validators in [authority.py](../src/aleph/authority.py) warn (not
 
 **Problem.** `ingest`, `ask`, `concept-validate`, `concept-rebuild`, `contradiction-scan`, `claim-condition-extract` all either consume real API tokens or fail. Developers can't smoke-test the full pipeline — including `SYNTHESIZE_V2` and the per-sentence verifier — without incurring cost or getting a key. Plus, CI for the end-to-end `ask` path currently requires a live API credential.
 
-**Proposed change.** Introduce a `MockLLM` adapter in [llm.py](../src/aleph/llm.py) that reads a fixtures file (YAML or JSON) mapping `(system_prompt_hash, user_prompt_hash) → canned_response`. Enable via `ALEPH_LLM_FIXTURES=path/to/fixtures.yaml` env or `--mock-llm path`. Add a small set of fixtures for the V2 prompts and the verifier prompts so CI can exercise the golden paths.
+**Proposed change.** Introduce a `MockLLM` adapter in [llm.py](../src/citefall/llm.py) that reads a fixtures file (YAML or JSON) mapping `(system_prompt_hash, user_prompt_hash) → canned_response`. Enable via `ALEPH_LLM_FIXTURES=path/to/fixtures.yaml` env or `--mock-llm path`. Add a small set of fixtures for the V2 prompts and the verifier prompts so CI can exercise the golden paths.
 
 **Scope.** 2–3 days including fixture set. Big payoff for CI and developer experience.
 
@@ -201,7 +201,7 @@ The last two become gateway hints for the LLM-gated commands.
 
 ### P2.3 — Retrieval pluggability, documented
 
-**Problem.** [`retrieval.py`](../src/aleph/retrieval.py) already supports FTSRetriever and KeywordRetriever, and CLAUDE.md flags this as "the one swap point". But there's no documented recipe for how a user would plug in BM25, embeddings, or a hybrid. This matters because the P1.3 normalizer is a smaller swap-point hammer; users who want embeddings-first retrieval are more common than users who want custom subject normalization.
+**Problem.** [`retrieval.py`](../src/citefall/retrieval.py) already supports FTSRetriever and KeywordRetriever, and CLAUDE.md flags this as "the one swap point". But there's no documented recipe for how a user would plug in BM25, embeddings, or a hybrid. This matters because the P1.3 normalizer is a smaller swap-point hammer; users who want embeddings-first retrieval are more common than users who want custom subject normalization.
 
 **Proposed change.** Three improvements:
 
@@ -291,7 +291,7 @@ This is what I manually did in Phase H. Making it a command turns it from ad-hoc
 
 The runbook I followed (ingest → authority → aliases → concepts-as-drafts → contradictions → manual case query) is **more of the product than the docs currently emphasize**. [README.md](../README.md) and [CLAUDE.md](../CLAUDE.md) lean on the API-mode demo; an explicit "Agent-mode quickstart — running Aleph without an API key" section would:
 
-1. Make clear which commands require the LLM (the `LLM_COMMANDS` set at [cli.py:20](../src/aleph/cli.py#L20))
+1. Make clear which commands require the LLM (the `LLM_COMMANDS` set at [cli.py:20](../src/citefall/cli.py#L20))
 2. Show the manual counterpart workflow for each LLM-gated command
 3. Set expectations on what's *lost* without the LLM (drafts, no per-sentence verifier, no automated contradiction scan)
 4. Set expectations on what's *not* lost (grounding, citation integrity, disposition discipline, provenance)

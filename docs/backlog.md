@@ -23,17 +23,17 @@ Priority legend:
 ### P0.A — `view-cache` CLI silently drops concept_ids
 **[NEW]** **type: bug** — **done**: concept IDs are read from the citations in the text, so there is no `--concept-ids` flag.
 
-The DB has a `view_cache.concept_ids` column (JSON default `'[]'`), invalidation helpers `_invalidate_cache_for_concepts` / `mark_concepts_stale_for_claims` already exist, and [query.py](../src/aleph/query.py) writes both claim_ids and concept_ids on cache insert — but the **CLI `view-cache` subcommand only accepts `--claim-ids CSV`**. In today's run I cited 5 concepts in a cached opinion and stored 0. If any cited draft concept is later invalidated, `_invalidate_cache_for_concepts` will not touch this cached entry → silent cache staleness in violation of the documented invariant.
+The DB has a `view_cache.concept_ids` column (JSON default `'[]'`), invalidation helpers `_invalidate_cache_for_concepts` / `mark_concepts_stale_for_claims` already exist, and [query.py](../src/citefall/query.py) writes both claim_ids and concept_ids on cache insert — but the **CLI `view-cache` subcommand only accepts `--claim-ids CSV`**. In today's run I cited 5 concepts in a cached opinion and stored 0. If any cited draft concept is later invalidated, `_invalidate_cache_for_concepts` will not touch this cached entry → silent cache staleness in violation of the documented invariant.
 
 Fix (≤ 30 min):
-- Add `--concept-ids CSV` to `cmd_view_cache` in [agent_cli.py](../src/aleph/agent_cli.py).
-- Thread it through to the insert (symmetric with how API-mode writes concept_ids in [query.py](../src/aleph/query.py)).
+- Add `--concept-ids CSV` to `cmd_view_cache` in [agent_cli.py](../src/citefall/agent_cli.py).
+- Thread it through to the insert (symmetric with how API-mode writes concept_ids in [query.py](../src/citefall/query.py)).
 - Mirror in `view-get` output.
 
 ### P0.B — Early refusal for LLM-gated commands when `ANTHROPIC_API_KEY` is absent
 **[NEW]** **type: feature**
 
-Today the `LLM_COMMANDS` gate at [cli.py:20](../src/aleph/cli.py#L20) only checks *at subparser time* for a handful of command names. The refusal goes through, but:
+Today the `LLM_COMMANDS` gate at [cli.py:20](../src/citefall/cli.py#L20) only checks *at subparser time* for a handful of command names. The refusal goes through, but:
 - A caller can set `ANTHROPIC_API_KEY=dummy` and the command proceeds to a late `LLM.complete` failure deep in the pipeline, long after they've paid I/O cost.
 - There is no user-facing **upgrade path hint** ("the agent-mode counterpart is X").
 
@@ -50,7 +50,7 @@ Same finding, confirmed by a second independent run. All 8 concepts in the curre
 
 The prior proposal **P1.2** (`concept-attest`) is the right shape; this session adds two data points:
 - A full KB of 8 concepts can be built and contradictions disposed **without ever reaching `active`** — the agent-mode path is production-feasible today except for this single gate.
-- `concept-add --skip-validation` already returns a `"note"` field per [cli.py](../src/aleph/cli.py), but `contradiction-dispose` doesn't surface structured details (see [P0.2](improvement-proposals.md#p02--add-details-to-rationale_concept_not_active-error)). Both should land in the same patch series.
+- `concept-add --skip-validation` already returns a `"note"` field per [cli.py](../src/citefall/cli.py), but `contradiction-dispose` doesn't surface structured details (see [P0.2](improvement-proposals.md#p02--add-details-to-rationale_concept_not_active-error)). Both should land in the same patch series.
 
 Recommended path: implement **P1.2** from [improvement-proposals.md](improvement-proposals.md#p12--add-an-attested-promotion-path-for-concepts) + **P0.2** together.
 
@@ -71,7 +71,7 @@ Note: [P1.5](improvement-proposals.md#p15---compact-mode-on-claim-by-subject-and
 `claim-search "coniuge" -k 15` returned claim 26 (from [corpus/art-577-cp.txt](../corpus/art-577-cp.txt)) and claim 174 (from [corpus/brocardi-577-commento.txt](../corpus/brocardi-577-commento.txt)) both asserting essentially the same fact ("ergastolo if omicidio against coniuge") from different sources, each at confidence 0.95. The agent has to notice the overlap; the retriever doesn't flag it.
 
 Two options:
-1. Cluster post-hoc on `(normalize(subject), normalize(predicate), shingles(object))` Jaccard ≥ threshold, return the representative + `duplicates: [ids]` so disposition-grouping ([query.py](../src/aleph/query.py)) can surface "this is the consensus across N sources" rather than counting it as N supporting votes.
+1. Cluster post-hoc on `(normalize(subject), normalize(predicate), shingles(object))` Jaccard ≥ threshold, return the representative + `duplicates: [ids]` so disposition-grouping ([query.py](../src/citefall/query.py)) can surface "this is the consensus across N sources" rather than counting it as N supporting votes.
 2. Or: a `--dedup-threshold 0.8` flag on `claim-search`.
 
 Option 1 is the better default because it also fixes a subtle downstream bias: the synthesizer currently sees two near-identical claims as two corroborating citations, inflating consensus strength.
@@ -85,14 +85,14 @@ Prior proposal [P1.7](improvement-proposals.md#p17---fetch_method--provenance_no
 
 - `substituted_from`: original citation/URL the slug promised; present when the file is a semantic substitute.
 
-Validators in [authority.py](../src/aleph/authority.py) should warn when the source filename contains a citation pattern (e.g. `cass-pen-*-NNNNN-YYYY`) but `substituted_from` is unset and the file's verbatim content doesn't self-identify as that citation. Surface in the synthesizer's verifier footer: *"cited source is a substituted rendering — original citation was X"*.
+Validators in [authority.py](../src/citefall/authority.py) should warn when the source filename contains a citation pattern (e.g. `cass-pen-*-NNNNN-YYYY`) but `substituted_from` is unset and the file's verbatim content doesn't self-identify as that citation. Surface in the synthesizer's verifier footer: *"cited source is a substituted rendering — original citation was X"*.
 
 This is the most serious honesty gap I observed in this session because it escapes the grounding invariant silently.
 
 ### P1.D — `stats-json` should report retrieval backend
 **[NEW]** **type: improvement**
 
-`_init_fts` in [db.py](../src/aleph/db.py) silently falls back to LIKE when FTS5 is unavailable. Two deployments with identical corpora will rank differently with no log signal. Add:
+`_init_fts` in [db.py](../src/citefall/db.py) silently falls back to LIKE when FTS5 is unavailable. Two deployments with identical corpora will rank differently with no log signal. Add:
 ```json
 {"retriever": "fts5" | "like", "fts_available": true|false}
 ```

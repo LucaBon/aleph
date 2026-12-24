@@ -31,7 +31,7 @@ The ingesting subagent hit `span_not_in_source` three times:
 2. A zero-width whitespace variant inside a Cassazione sentence
 3. Accented uppercase "À" in a proper noun, encoding-shifted through shell heredoc
 
-All three were *real*, all three were recovered by shrinking the span. The rule in [`cmd_claim_add`](../src/aleph/agent_cli.py) — `idx = content.find(span); if idx < 0: refuse` — is the right strictness. The asymmetry between the agent boundary (strict) and the ingest-pipeline [`_locate_span`](../src/aleph/ingest.py) (one whitespace-tolerant retry) is also correct: agents can copy carefully, but the automated ingest path needs forgiveness for the LLM's minor reformatting.
+All three were *real*, all three were recovered by shrinking the span. The rule in [`cmd_claim_add`](../src/citefall/agent_cli.py) — `idx = content.find(span); if idx < 0: refuse` — is the right strictness. The asymmetry between the agent boundary (strict) and the ingest-pipeline [`_locate_span`](../src/citefall/ingest.py) (one whitespace-tolerant retry) is also correct: agents can copy carefully, but the automated ingest path needs forgiveness for the LLM's minor reformatting.
 
 ### Disposition validators actually enforce invariants
 
@@ -39,7 +39,7 @@ When I passed `--rationale-concept 7` on `contradiction-dispose` the first time,
 
 ### Authority metadata schema is right-sized for legal
 
-Translating Italian legal hierarchy into `(authority_level, specificity, issued_at)` went without contortion. My convention — Corte Cost.=95, SS.UU.=85, Codice Penale=80, Leggi di riforma=78, Cassazione semplice=65, dottrina=30, statistics=20 — slotted into the schema directly. [authority.py](../src/aleph/authority.py) accepted the dates, enums, and tuples without fabrication. `source-authority-get` roundtripped cleanly: `authority_rank: [80, 577, -1237161600]` came back exactly as sent.
+Translating Italian legal hierarchy into `(authority_level, specificity, issued_at)` went without contortion. My convention — Corte Cost.=95, SS.UU.=85, Codice Penale=80, Leggi di riforma=78, Cassazione semplice=65, dottrina=30, statistics=20 — slotted into the schema directly. [authority.py](../src/citefall/authority.py) accepted the dates, enums, and tuples without fabrication. `source-authority-get` roundtripped cleanly: `authority_rank: [80, 577, -1237161600]` came back exactly as sent.
 
 ### Same-subject check on `contradiction-add` is pedagogical
 
@@ -57,7 +57,7 @@ Every `[claim:N]` in my case-evaluation memo traces to a verbatim substring of t
 
 ### CLI flag inconsistency
 
-`contradiction-add` takes **positional** args (`claim_a claim_b`). Every other write (`claim-add`, `concept-add`, `source-authority-set`, `contradiction-dispose`) uses `--flag`. I wrote the Python wrapper assuming flags and had to fix. See [agent_cli.py](../src/aleph/agent_cli.py) `cmd_contradiction_add` vs. neighbors.
+`contradiction-add` takes **positional** args (`claim_a claim_b`). Every other write (`claim-add`, `concept-add`, `source-authority-set`, `contradiction-dispose`) uses `--flag`. I wrote the Python wrapper assuming flags and had to fix. See [agent_cli.py](../src/citefall/agent_cli.py) `cmd_contradiction_add` vs. neighbors.
 
 ### `--support "ID:role,ID:role,..."` string-parsed payload is fragile
 
@@ -65,7 +65,7 @@ Colon+comma-separated string inside a single argv slot, with role defaults. One 
 
 ### English-only subject normalization is a real ceiling for non-English corpora
 
-`normalize_subject` in [db.py](../src/aleph/db.py) strips the dot from `aggravante art. 577` → `aggravante art 577` and the apostrophe from `attenuante stato d'ira` → `attenuante stato dira`. The ingesting subagent noticed and used the normalized form, so claims went in consistent. But the aliases I added *after* ingest rewrote **zero** claims because they were already in canonical form. The alias system is there to patch non-English normalization gaps, but the normalization itself — singularization via `-ies → -y` / `-sses → -ss` / trailing `-s` rules — only knows English.
+`normalize_subject` in [db.py](../src/citefall/db.py) strips the dot from `aggravante art. 577` → `aggravante art 577` and the apostrophe from `attenuante stato d'ira` → `attenuante stato dira`. The ingesting subagent noticed and used the normalized form, so claims went in consistent. But the aliases I added *after* ingest rewrote **zero** claims because they were already in canonical form. The alias system is there to patch non-English normalization gaps, but the normalization itself — singularization via `-ies → -y` / `-sses → -ss` / trailing `-s` rules — only knows English.
 
 For Italian, there's a real improvement space: `articoli → articolo`, `coniugi → coniuge`, `sentenze → sentenza`, `aggravanti → aggravante` are all mechanical rules that `normalize_subject` doesn't apply because the rules are locale-specific. I had to manually alias all of them, and the aliases are future-proofing only (no existing claims to rewrite).
 

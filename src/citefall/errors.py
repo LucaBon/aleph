@@ -7,13 +7,13 @@ Errors that replaced a bare ``ValueError`` still subclass it, and keep its
 from __future__ import annotations
 
 
-class AlephError(Exception):
+class CitefallError(Exception):
     """Base class of the errors Aleph raises on purpose."""
 
     code = "error"
 
 
-class SourceNotFound(AlephError, ValueError):
+class SourceNotFound(CitefallError, ValueError):
     code = "source_not_found"
 
     def __init__(self, source_id: int):
@@ -21,7 +21,7 @@ class SourceNotFound(AlephError, ValueError):
         super().__init__(f"no source with id {source_id}")
 
 
-class InvalidSpan(AlephError, ValueError):
+class InvalidSpan(CitefallError, ValueError):
     """The offsets don't select any text of the source."""
 
     code = "span_not_in_source"
@@ -33,7 +33,7 @@ class InvalidSpan(AlephError, ValueError):
             f"(length {length}); a claim needs a verbatim, non-blank span")
 
 
-class DuplicateContent(AlephError, ValueError):
+class DuplicateContent(CitefallError, ValueError):
     code = "duplicate_content"
 
     def __init__(self, existing_source_id: int):
@@ -41,7 +41,7 @@ class DuplicateContent(AlephError, ValueError):
         super().__init__(f"{self.code}:{existing_source_id}")
 
 
-class InactiveCitation(AlephError, ValueError):
+class InactiveCitation(CitefallError, ValueError):
     """A view cites claims that are missing or no longer active."""
 
     code = "view_cites_inactive_claim"
@@ -51,7 +51,7 @@ class InactiveCitation(AlephError, ValueError):
         super().__init__(f"{self.code}:" + ",".join(map(str, claim_ids)))
 
 
-class UncitableConcept(AlephError, ValueError):
+class UncitableConcept(CitefallError, ValueError):
     """A view cites concepts that are missing or not active/attested."""
 
     code = "view_cites_uncitable_concept"
@@ -61,7 +61,7 @@ class UncitableConcept(AlephError, ValueError):
         super().__init__(f"{self.code}:" + ",".join(map(str, concept_ids)))
 
 
-class RetractionRefused(AlephError, ValueError):
+class RetractionRefused(CitefallError, ValueError):
     """``code`` is ``missing_reason``."""
 
     def __init__(self, code: str, message: str):
@@ -69,13 +69,13 @@ class RetractionRefused(AlephError, ValueError):
         super().__init__(message)
 
 
-class SchemaVersionError(AlephError, RuntimeError):
+class SchemaVersionError(CitefallError, RuntimeError):
     """The store was written by a newer aleph than this one."""
 
     code = "schema_too_new"
 
 
-class MissingDependency(AlephError, RuntimeError):
+class MissingDependency(CitefallError, RuntimeError):
     """An optional package is needed for this feature."""
 
     code = "missing_dependency"

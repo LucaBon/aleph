@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from aleph.db import Store
-from aleph.ingest import EXTRACT_SYSTEM, ingest_file
-from aleph.llm import LLM, MockLLM, Usage, cost_usd
+from citefall.db import Store
+from citefall.ingest import EXTRACT_SYSTEM, ingest_file
+from citefall.llm import LLM, MockLLM, Usage, cost_usd
 
 TEXT = "Model S packs retain about 90% of their original capacity after 200,000 miles."
 
@@ -122,7 +122,7 @@ def test_mock_llm_reports_zero_usage(tmp_path):
 
 
 def test_cost_report_includes_the_conditions_pre_pass(store, src, monkeypatch):
-    from aleph import ingest as ingest_mod
+    from citefall import ingest as ingest_mod
 
     llm = ExtractLLM([_item("about 90% capacity")], input_tokens=1000, output_tokens=0)
 

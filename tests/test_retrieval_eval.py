@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from aleph.db import Store
-from aleph.retrieval_eval import (
+from citefall.db import Store
+from citefall.retrieval_eval import (
     build_store_from_ground_truth, evaluate, load_queries, main, resolve_relevant,
 )
 

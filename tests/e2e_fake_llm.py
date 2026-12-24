@@ -6,10 +6,10 @@ verifier, contradiction detection, resolution — wires together correctly.
 from pathlib import Path
 import tempfile
 
-from aleph.db import Store
-from aleph.ingest import ingest_file
-from aleph.query import query
-from aleph.lint import lint, resolve_by_recency
+from citefall.db import Store
+from citefall.ingest import ingest_file
+from citefall.query import query
+from citefall.lint import lint, resolve_by_recency
 
 
 class FakeLLM:
@@ -242,7 +242,7 @@ class Tier1FakeLLM:
 
 def tier1_regression():
     """Assert the Tier 1 correctness fixes work end-to-end."""
-    from aleph.query import query as run_query
+    from citefall.query import query as run_query
     print()
     print("=" * 60)
     print("TIER 1 REGRESSION CHECKS")
@@ -416,7 +416,7 @@ def tier2_regression():
     except ImportError:
         import httpx
     from anthropic import APITimeoutError
-    from aleph.llm import LLM
+    from citefall.llm import LLM
 
     llm = LLM(model="test", api_key="dummy", max_attempts=3, backoff_base=0.001)
 
@@ -474,8 +474,8 @@ def tier23_regression():
     """Tier 2.3: structured JSONL logging at decision points."""
     import logging
     import json as _json
-    from aleph.log import set_level
-    from aleph.ingest import _locate_span
+    from citefall.log import set_level
+    from citefall.ingest import _locate_span
 
     print()
     print("=" * 60)
@@ -492,7 +492,7 @@ def tier23_regression():
             except Exception:
                 pass
 
-    aleph_logger = logging.getLogger("aleph")
+    aleph_logger = logging.getLogger("citefall")
     cap = _Cap()
     aleph_logger.addHandler(cap)
 
@@ -533,10 +533,10 @@ def tier23_regression():
 
 def tier3_regression():
     """Tier 3: retrieval — Retriever protocol, FTS5, inline span fetch."""
-    from aleph.retrieval import (
+    from citefall.retrieval import (
         Retriever, KeywordRetriever, FTSRetriever, default_retriever,
     )
-    from aleph.query import query as run_query
+    from citefall.query import query as run_query
 
     print()
     print("=" * 60)
@@ -1032,7 +1032,7 @@ def tier4_concepts_regression():
     def run_cmd(args_list):
         """Run aleph CLI command and return parsed JSON output."""
         result = subprocess.run(
-            [sys.executable, "-m", "aleph"] + args_list,
+            [sys.executable, "-m", "citefall.cli"] + args_list,
             capture_output=True, text=True, encoding="utf-8",
         )
         if result.stdout.strip():
@@ -1080,7 +1080,7 @@ def tier4_concepts_regression():
 
         # ---- T4.1: concept-add happy path ----
         # Statement that IS grounded by the claims' spans
-        from aleph.concepts import validate_concept, derive_concepts, rebuild_concept, invalidate_concept
+        from citefall.concepts import validate_concept, derive_concepts, rebuild_concept, invalidate_concept
 
         concept_id = store.add_concept(
             subject="tesla model s pack",
@@ -1129,7 +1129,7 @@ def tier4_concepts_regression():
             confidence = 0.7
             skip_validation = True
             model = None
-        from aleph.agent_cli import cmd_concept_add
+        from citefall.agent_cli import cmd_concept_add
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = cmd_concept_add(_FakeArgs(), store)
@@ -1258,10 +1258,10 @@ def tier5_contradictions_regression():
     print("TIER 5 CONTRADICTIONS REGRESSION CHECKS")
     print("=" * 60)
 
-    from aleph.contradictions import (
+    from citefall.contradictions import (
         classify_pair, detect_all, dispose, _ALLOWED_DISPOSITIONS,
     )
-    from aleph.lint import lint as lint_cmd
+    from citefall.lint import lint as lint_cmd
 
     # -- FakeLLM that dispatches on the DETECT prompt substring --
     class DetectFakeLLM:
@@ -1640,7 +1640,7 @@ def tier6_authority_regression():
     print("TIER 6 AUTHORITY REGRESSION CHECKS")
     print("=" * 60)
 
-    from aleph.authority import (
+    from citefall.authority import (
         validate_metadata, authority_rank, is_retracted, is_effective_at,
         set_metadata, retract_source, unretract_source,
         DOMAIN_SCHEMAS,
@@ -1788,7 +1788,7 @@ def tier6_authority_regression():
         cached = store.get_cached_view("how long do tesla batteries last?")
         assert cached is not None, "view should be cached"
         # view-cache / view-get and `ask` must agree on the key.
-        from aleph.query import _compute_cache_hash
+        from citefall.query import _compute_cache_hash
         assert cached["query_hash"] == _compute_cache_hash(
             "How long do Tesla batteries last?", None), \
             "agent-mode and ask cache keys must match"
@@ -1879,15 +1879,15 @@ def tier7_conditions_regression():
     print("TIER 7 CONDITIONS REGRESSION CHECKS")
     print("=" * 60)
 
-    from aleph.conditions import (
+    from citefall.conditions import (
         link_condition, unlink_condition, conditions_for_claim, overlap,
         VALID_KINDS, extract_scope_from_source, infer_conditions,
     )
-    from aleph.agent_cli import (
+    from citefall.agent_cli import (
         cmd_claim_condition_add, cmd_claim_condition_remove,
         cmd_claim_conditions_list, cmd_claim_add,
     )
-    from aleph.ingest import ingest_file
+    from citefall.ingest import ingest_file
 
     # -- FakeLLM for conditions that dispatches on prompt substrings --
     class ConditionsFakeLLM:
@@ -2277,10 +2277,10 @@ def tier8_query_integration_regression():
     print("TIER 8 QUERY INTEGRATION REGRESSION CHECKS")
     print("=" * 60)
 
-    from aleph.query import query as run_query
-    from aleph import authority
-    from aleph import concepts
-    from aleph import contradictions
+    from citefall.query import query as run_query
+    from citefall import authority
+    from citefall import concepts
+    from citefall import contradictions
 
     # -- FakeLLM that dispatches on prompt substrings for v2 pipeline --
     class T8FakeLLM:
@@ -2645,10 +2645,10 @@ def scenario_end_to_end():
     print("SCENARIO END-TO-END")
     print("=" * 60)
 
-    from aleph.query import query as run_query
-    from aleph import authority
-    from aleph import concepts
-    from aleph import contradictions
+    from citefall.query import query as run_query
+    from citefall import authority
+    from citefall import concepts
+    from citefall import contradictions
 
     # -- FakeLLM that covers the full pipeline --
     class ScenarioFakeLLM:
@@ -2769,7 +2769,7 @@ def scenario_end_to_end():
         paper_path.write_text(paper, encoding="utf-8")
 
         # Step 4: Ingest with extract_conditions
-        from aleph.ingest import ingest_file
+        from citefall.ingest import ingest_file
         result = ingest_file(store, fake, paper_path, extract_conditions=True)
         assert result["status"] == "ingested", f"ingest failed: {result}"
         assert result["claims_added"] >= 2, f"expected >= 2 atomic claims: {result}"

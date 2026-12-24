@@ -26,10 +26,10 @@ from hypothesis.stateful import (
     rule,
 )
 
-from aleph import authority
-from aleph.contradictions import dispose
-from aleph.db import Store
-from aleph.query import _cache_view
+from citefall import authority
+from citefall.contradictions import dispose
+from citefall.db import Store
+from citefall.query import _cache_view
 
 settings.register_profile(
     "default", max_examples=200, stateful_step_count=40, deadline=None,
@@ -372,7 +372,7 @@ class _GroundedLLM:
 
 
 def test_validate_does_not_revive_superseded_or_invalidated_concepts(store):
-    from aleph.concepts import invalidate_concept, validate_concept
+    from citefall.concepts import invalidate_concept, validate_concept
 
     sid = store.add_source("a.txt", "cells degrade slowly; packs degrade fast")
     a = _claim(store, sid, "cells degrade slowly")
@@ -394,7 +394,7 @@ def test_validate_does_not_revive_superseded_or_invalidated_concepts(store):
 
 
 def test_invalidate_records_reason(store):
-    from aleph.concepts import invalidate_concept
+    from citefall.concepts import invalidate_concept
 
     sid = store.add_source("a.txt", "cells degrade slowly")
     a = _claim(store, sid, "cells degrade slowly")
@@ -404,7 +404,7 @@ def test_invalidate_records_reason(store):
 
 
 def test_resolve_by_recency_leaves_pairs_with_inactive_members_open(store):
-    from aleph.lint import resolve_by_recency
+    from citefall.lint import resolve_by_recency
 
     old = store.add_source("old.txt", "retention is 30 days")
     new = _scientific_source(store, "new.txt", "retention is 90 days")

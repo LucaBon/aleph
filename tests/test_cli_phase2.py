@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 
-from aleph.cli import main
-from aleph.db import Store
+from citefall.cli import main
+from citefall.db import Store
 
 SPAN = "Model S packs retain about 90% of their original capacity after 200,000 miles."
 

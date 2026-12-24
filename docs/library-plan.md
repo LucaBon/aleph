@@ -27,7 +27,7 @@ Tre fatti emersi preparando il piano spiegano questa scelta:
 | `Store.add_claim` e risposte già in cache | Restano valide. Solo i comandi CLI e `ingest` svuotano la cache. In L0 `Store` resta così: un nuovo claim non toglie sostegno a una risposta |
 | Ritiro di una fonte (100 claim) da un archivio con 10.000 claim e 1.000 risposte | 12 ms, 40 risposte rimosse. Una sola misura |
 | Inserimento di 10.000 claim uno alla volta | 21 s: serve un'operazione a blocchi |
-| Uso senza il pacchetto `anthropic` | Funziona. `import aleph` scende da 1,6 s a 0,05 s e spariscono tutte le 16 dipendenze |
+| Uso senza il pacchetto `anthropic` | Funziona. `import citefall` scende da 1,6 s a 0,05 s e spariscono tutte le 16 dipendenze |
 | `source-get` con il carattere `→` | `UnicodeEncodeError`; con `PYTHONUTF8=1` funziona |
 | Test su Windows | `e2e_fake_llm.py` fallisce per un file SQLite ancora aperto; `e2e_agent_mode.py` non ha finito entro il mio limite di 100 s, quindi non ne confermo l'esito |
 | Prototipo usa e getta dell'API proposta | 49 righe sopra lo `Store` attuale: il percorso base funziona. `update_source` non era incluso |
@@ -70,7 +70,7 @@ Tre fatti emersi preparando il piano spiegano questa scelta:
 Codice **proposto**; oggi non esiste.
 
 ```python
-from aleph import KnowledgeBase
+from citefall import KnowledgeBase
 
 with KnowledgeBase("kb.db") as kb:
     policy = kb.add_source(
@@ -94,7 +94,7 @@ with KnowledgeBase("kb.db") as kb:
     change.to_review   # la segnala: è cambiata la frase accanto
 ```
 
-Non servono chiave API, server o modello. Chi usa già Citations salta gli `add_claim`: `aleph.adapters.anthropic` trasforma i blocchi della risposta in frasi e citazioni. Il prototipo l'ha fatto con dati simulati, per il testo semplice.
+Non servono chiave API, server o modello. Chi usa già Citations salta gli `add_claim`: `citefall.adapters.anthropic` trasforma i blocchi della risposta in frasi e citazioni. Il prototipo l'ha fatto con dati simulati, per il testo semplice.
 
 ### Superficie
 
@@ -134,7 +134,7 @@ Oggi, per il percorso aggiungi-verifica-ritira, uno sviluppatore deve:
 - interpretare `None` da `add_source` come "già presente";
 - chiudere la connessione a mano, e usarla in un solo thread.
 
-La regola: **le garanzie scendono in `Store`, la CLI diventa un involucro.** È pubblico solo ciò che esporta `aleph` insieme a `aleph.adapters`. `Store`, lo schema SQLite, i prompt e i moduli `query`, `views`, `contradictions` sono interni. `Store` resta importabile per una versione, con avviso.
+La regola: **le garanzie scendono in `Store`, la CLI diventa un involucro.** È pubblico solo ciò che esporta `citefall` insieme a `citefall.adapters`. `Store`, lo schema SQLite, i prompt e i moduli `query`, `views`, `contradictions` sono interni. `Store` resta importabile per una versione, con avviso.
 
 La libreria non deve avere effetti all'import: oggi `log.py` installa un gestore su stderr e `llm.py` legge l'ambiente.
 
@@ -150,7 +150,7 @@ La libreria non deve avere effetti all'import: oggi `log.py` installa un gestore
 |---|---|
 | Fonti, claim, risposte, cascata, `check()`, controllo deterministico | **Nucleo**, promessa pubblica |
 | Ricerca FTS | Nucleo, ma non in vetrina |
-| `ingest`, `ask`, verificatore LLM | Opzionale: `aleph.pipeline`, sperimentale |
+| `ingest`, `ask`, verificatore LLM | Opzionale: `citefall.pipeline`, sperimentale |
 | Condizioni, contraddizioni, concetti, autorità, sensi dei predicati | Estensioni sperimentali, solo CLI |
 | `source_metadata` | Dizionario libero nel nucleo; le regole per dominio restano nell'estensione |
 
@@ -177,7 +177,7 @@ L'MCP ridotto si discosta dalla Fase 5, che prevede di esporre l'intera superfic
 
 ## 5. Pacchetto e pubblicazione
 
-**Nome: cambiarlo adesso**, finché non ci sono utenti. Su PyPI `aleph` è uno strumento di bioinformatica. [Aleph di OCCRP](https://github.com/alephdata/aleph) è un noto progetto di ricerca documentale; il gruppo ne ha annunciato la fine della manutenzione, ma prosegue con "Aleph Pro". C'è poi Aleph Alpha. Raccomando `claimlayer`: il README parla già di "Claim Layer" e il 24 dicembre il nome non risultava su PyPI, come `spanledger` e `claimstore`. Marchi, GitHub e domini non sono stati controllati. Pacchetto e import devono avere lo stesso nome.
+**Nome: cambiarlo adesso**, finché non ci sono utenti. Su PyPI `aleph` è uno strumento di bioinformatica. [Aleph di OCCRP](https://github.com/alephdata/aleph) è un noto progetto di ricerca documentale; il gruppo ne ha annunciato la fine della manutenzione, ma prosegue con "Aleph Pro". C'è poi Aleph Alpha. `claimlayer`, raccomandato in un primo momento, è scartato: il controllo del 24 dicembre ha trovato [Claimlayer di PocketSeed](https://claimlayer.io/), che collega i contenuti aziendali alle prove che li sostengono e li controlla nel tempo, oltre a claimlayer.com (concessioni minerarie) e [ClaimLayer](https://github.com/aksiomatixx/ClaimLayer) (infortuni sul lavoro). **Deciso il 24 dicembre 2026: `citefall`.** Pacchetto e import sono già rinominati; il comando `aleph`, le variabili `ALEPH_*` e gli archivi `aleph.db` restano invariati. Il nome del repository è da decidere. Lo stesso giorno `citefall` non risultava su PyPI, npm e GitHub, e i domini .com, .io e .ai non rispondevano. I registri dei marchi non sono stati controllati: va fatto prima di pubblicare. Pacchetto e import devono avere lo stesso nome.
 
 **Prima della pubblicazione:**
 
@@ -185,7 +185,7 @@ L'MCP ridotto si discosta dalla Fase 5, che prevede di esporre l'intera superfic
 - URL del progetto corretti;
 - `py.typed`, changelog, versione letta da un solo punto;
 - **sdist ripulito.** Ora include `corpus/`, `CLAUDE.md` e `skills/`. Il corpus contiene testi di terzi, tra cui un commento di Brocardi: i diritti di ridistribuzione non sono stati verificati, e il repository è già pubblico;
-- README coerente: oggi dice `pip install aleph-kb`, che non esiste, e mostra l'ingest di `*.pdf`, che non è supportato;
+- README coerente: il comando di installazione è corretto, ma mostra ancora l'ingest di `*.pdf`, che non è supportato;
 - pubblicazione da GitHub Actions con *trusted publishing*, prima su TestPyPI.
 
 **CI:** aggiungere Windows con Python 3.10 e 3.14, un test che installa il wheel in un ambiente vuoto senza extra, il controllo dei tipi sulla superficie pubblica e l'esecuzione degli esempi. Correggere la codifica dell'output e le connessioni aperte.
@@ -232,7 +232,7 @@ Le dimensioni sono relative (S, M, L): mancano le basi per una stima in giorni.
 
 ### L0. Garanzie nella libreria (M) → Fase 4, parte
 
-> **Avanzamento, 24 dicembre 2026**: fatti citazioni e ID in `Store`, ritiro unico, errori tipizzati sul percorso principale, `anthropic` facoltativo, correzioni Windows con CI verde, stato `unverified`, decadenza delle risposte di `ask` con ogni claim citato. La tabella dei fatti verificati descrive lo stato precedente. Mancano licenza, nome, sdist e URL (decisione 2).
+> **Avanzamento, 24 dicembre 2026**: fatti citazioni e ID in `Store`, ritiro unico, errori tipizzati sul percorso principale, `anthropic` facoltativo, correzioni Windows con CI verde, stato `unverified`, decadenza delle risposte di `ask` con ogni claim citato. La tabella dei fatti verificati descrive lo stato precedente. Fatti anche il nome `citefall` e gli URL. Mancano licenza e sdist (decisione 2).
 
 - **Contenuto:** controllo della citazione e degli ID citati in `Store`; un solo ritiro valido per ogni dominio; errori tipizzati; `anthropic` facoltativo; nessun effetto all'import; correzioni Windows; licenza, nome, sdist.
 - **Uscita:** i due casi "Accettata" della tabella iniziale hanno un test che ne impedisce il ritorno; `check()` segnala i claim con citazione vuota o fuori posto; CI verde su Linux e Windows; il wheel funziona in un ambiente vuoto.
@@ -292,7 +292,7 @@ Fermarsi significa pubblicare i risultati, correggere i difetti noti e tenere Al
 ## Decisioni che spettano a te
 
 1. **La promessa. Decisa il 24 dicembre 2026:** libreria che segue l'impatto dei cambiamenti sulle risposte. `ask` e il resto restano sperimentali. Restano aperte la 2 e la 5.
-2. **Nome e pubblicazione.** Cambiare nome in `claimlayer` dopo un controllo dei marchi (raccomandato), o tenere `aleph-kb`? E cosa fare dei testi di terzi in `corpus/`, già pubblici?
+2. **Nome e pubblicazione.** `claimlayer`, approvato il 24 dicembre 2026, è stato poi scartato: esiste un prodotto molto vicino (§5). **Il nome è `citefall`, deciso lo stesso giorno.** Resta aperto cosa fare dei testi di terzi in `corpus/`, già pubblici?
 3. **Due regole da modificare. Approvate il 24 dicembre 2026.** Si possono salvare risposte `unverified`, sempre etichettate come tali; le frasi respinte da un controllo restano rifiutate. Il ritiro vale per ogni tipo di fonte, con un motivo registrato. `CLAUDE.md` va aggiornato insieme al codice.
 4. **Il tuo tempo per la porta A. Deciso il 24 dicembre 2026:** farai le 10 conversazioni prima della nuova API, con [questa traccia](interview-guide.md). Soglie confermate lo stesso giorno: 4 o più casi concreti su 10 per continuare, 2 o 3 per un solo ciclo di altre 5 conversazioni, 0 o 1 per fermarsi a L0.
 5. **Risorse per le prove.** Chi etichetta i dati, e qual è il tetto di spesa per le API?

@@ -4,6 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project: Aleph
 
+The distribution and import name is `citefall` (`src/citefall`). The `aleph` command, the `ALEPH_*` variables and the default `aleph.db` / `~/.aleph` paths keep the old name on purpose, so existing setups go on working.
+
 A stateless-view knowledge base for LLMs. The core invariant: **atomic claims with verbatim source spans are the only compounding primitive; every prose "view" is ephemeral, regenerated on demand, and verified sentence-by-sentence against cited source spans.** Never treat generated prose as a source of truth, and never edit it in place — fix the underlying claims and let views regenerate.
 
 Four first-class node types sit on top of claims, each with its own persistence and lifecycle: **concepts** (higher-order propositions grounded by claim sets), **conditions** (claim→claim links for scope/method/sample/limitation/assumption), **contradictions with dispositions** (typed conflicts resolved by an explicit vocabulary), and **source metadata** (per-domain authority/provenance).
@@ -14,7 +16,7 @@ Four first-class node types sit on top of claims, each with its own persistence 
 ```bash
 pip install -e .
 ```
-Installs the `aleph` console script (entry point `aleph.cli:main`).
+Installs the `aleph` console script (entry point `citefall.cli:main`).
 
 ### Running tests
 Two end-to-end scripts plus a pytest property suite (`pip install -e .[dev]`).
@@ -55,14 +57,14 @@ aleph clear-cache
 ```
 Global flags: `--db PATH` (default: `./aleph.db` if it exists, else `~/.aleph/aleph.db`), `--model MODEL` (default: `$ALEPH_MODEL` or `claude-opus-4-7`).
 
-- `ingest` reports per file: claims added, dropped (ungrounded) and flagged for fidelity review, LLM token usage, list-price cost, and cost per 1k source tokens (source tokens estimated as chars / 4; unknown model price ⇒ cost `None`, never a guess). Prices live in `PRICES_PER_MTOK` in [llm.py](src/aleph/llm.py).
+- `ingest` reports per file: claims added, dropped (ungrounded) and flagged for fidelity review, LLM token usage, list-price cost, and cost per 1k source tokens (source tokens estimated as chars / 4; unknown model price ⇒ cost `None`, never a guess). Prices live in `PRICES_PER_MTOK` in [llm.py](src/citefall/llm.py).
 - `--verifier layered` swaps ask's claim-citation check for the layered verifier (see "Claim fidelity and the layered verifier" below). Default stays `llm` until the verifier eval shows the layered one is better.
 - `ask` also reports `claim_ids_unused` (shown to the synthesizer, not cited) and `counter_evidence` (uncited sides of live conflicts with cited claims), both recomputed on every read including cache hits. `--no-expand`, `--no-verify` and a non-default `--verifier` build a view that is neither read from nor written to the cache.
 - `--extract-conditions` runs a pre-pass that extracts scope/method/sample/limitation/assumption claims from the whole document, then links every atomic claim from the same source to the whole scope set as `explicit=True` conditions. Opt-in (off by default).
 - `--context` accepts a JSON object with optional keys `{jurisdiction, date, domain, include_retracted}`. Claims are filtered by source metadata before synthesis: retracted claims are dropped unless `include_retracted`; jurisdiction matches exact or dotted-prefix (`US-CA` keeps `US-CA-LA`); `date` (ISO or epoch) is compared against `effective_at`/`expires_at` on the source; `domain` matches `source_metadata.domain`. The cache key is `sha256(question || json(context, sort_keys=True))`, so different contexts cache independently.
 
 ### Agent-mode commands (no API key; JSON stdout, one object per call)
-Everything Claude Code drives. All commands are registered in [src/aleph/agent_cli.py](src/aleph/agent_cli.py) via `register_agent_commands`. Every agent-mode call emits a single JSON envelope: `{"ok": true, "data": {...}}` on success, `{"ok": false, "error": {"code", "message", "details"}}` on failure.
+Everything Claude Code drives. All commands are registered in [src/citefall/agent_cli.py](src/citefall/agent_cli.py) via `register_agent_commands`. Every agent-mode call emits a single JSON envelope: `{"ok": true, "data": {...}}` on success, `{"ok": false, "error": {"code", "message", "details"}}` on failure.
 
 Grouped by workstream:
 
@@ -80,7 +82,7 @@ Grouped by workstream:
 - **Stats** — `stats-json`.
 - **Store config** — `config-get [KEY]`, `config-set KEY VALUE` (currently `locale`).
 
-LLM-calling agent commands (`concept-derive`, `concept-validate`, `concept-rebuild`, `contradiction-scan`, `claim-condition-extract`) need `ANTHROPIC_API_KEY` even though they're agent-mode; the subparser-time check in [cli.py:20](src/aleph/cli.py#L20) `LLM_COMMANDS` gates them alongside the API-mode commands. They can also be satisfied in an offline run by pointing `--mock-llm PATH` or `ALEPH_LLM_FIXTURES=PATH` at a JSON/YAML fixtures file (P2.1); the [`MockLLM`](src/aleph/llm.py) adapter matches fixtures by system-prompt / user-prompt substrings or sha256 hashes and returns canned responses, so the same code path runs in CI against a deterministic adapter.
+LLM-calling agent commands (`concept-derive`, `concept-validate`, `concept-rebuild`, `contradiction-scan`, `claim-condition-extract`) need `ANTHROPIC_API_KEY` even though they're agent-mode; the subparser-time check in [cli.py:20](src/citefall/cli.py#L20) `LLM_COMMANDS` gates them alongside the API-mode commands. They can also be satisfied in an offline run by pointing `--mock-llm PATH` or `ALEPH_LLM_FIXTURES=PATH` at a JSON/YAML fixtures file (P2.1); the [`MockLLM`](src/citefall/llm.py) adapter matches fixtures by system-prompt / user-prompt substrings or sha256 hashes and returns canned responses, so the same code path runs in CI against a deterministic adapter.
 
 ### Agent-mode-first workflow (no API key)
 
@@ -109,38 +111,38 @@ aleph --db aleph.db claim-add --source-id 1 --subject "tesla battery" \
 
 ### Verifier eval (Phase 2)
 ```bash
-python -m aleph.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
+python -m citefall.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
     --verifier deterministic|baseline|layered [--mock-llm F] [--out R.json]
 ```
 `deterministic` needs no key; `baseline` (ask's default check) and `layered` call the LLM. The shipped pairs carry draft labels (`labeler: draft:claude`), so reports say `labels_status: draft` and their rates are not publishable; see [benchmark/verifier_eval/README.md](benchmark/verifier_eval/README.md).
 
 ### Retrieval eval (Phase 3)
 ```bash
-python -m aleph.retrieval_eval (--db aleph.db | --from-ground-truth benchmark/ground_truth.json) \
+python -m citefall.retrieval_eval (--db aleph.db | --from-ground-truth benchmark/ground_truth.json) \
     --queries Q.jsonl --retriever fts,keyword,embedding,hybrid -k 10 [--out R.json]
 ```
 Recall@k with relevant claims named by `source` + `span_contains`. Shipped query sets are draft-labeled; see [benchmark/retrieval_eval/README.md](benchmark/retrieval_eval/README.md).
 
 ### Environment
-- `ANTHROPIC_API_KEY` — required for the `LLM_COMMANDS` set (API-mode `ingest`/`ask`/`lint` plus the agent-mode LLM-calling commands listed above). Gated in [cli.py:263](src/aleph/cli.py#L263).
-- `ALEPH_MODEL` — default model override ([llm.py](src/aleph/llm.py)).
+- `ANTHROPIC_API_KEY` — required for the `LLM_COMMANDS` set (API-mode `ingest`/`ask`/`lint` plus the agent-mode LLM-calling commands listed above). Gated in [cli.py:263](src/citefall/cli.py#L263).
+- `ALEPH_MODEL` — default model override ([llm.py](src/citefall/llm.py)).
 - `ALEPH_ENTAILER=nli` (optional `ALEPH_ENTAILER_MODEL`) — turns on the layered verifier's NLI entailment layer (needs the `embeddings` extra).
 
 ## Architecture
 
 ### Two execution modes share one store
-- **Agent mode** — no LLM in-process (with the five listed exceptions). Claude Code or another agent is the reasoning engine; these commands persist/retrieve. Handlers live in [src/aleph/agent_cli.py](src/aleph/agent_cli.py) and emit a single JSON object per invocation via `_ok`/`_err`.
-- **API mode** — the same code path calls the LLM itself via [src/aleph/llm.py](src/aleph/llm.py). The set of LLM-requiring commands is the literal `LLM_COMMANDS` constant at [cli.py:20](src/aleph/cli.py#L20).
+- **Agent mode** — no LLM in-process (with the five listed exceptions). Claude Code or another agent is the reasoning engine; these commands persist/retrieve. Handlers live in [src/citefall/agent_cli.py](src/citefall/agent_cli.py) and emit a single JSON object per invocation via `_ok`/`_err`.
+- **API mode** — the same code path calls the LLM itself via [src/citefall/llm.py](src/citefall/llm.py). The set of LLM-requiring commands is the literal `LLM_COMMANDS` constant at [cli.py:20](src/citefall/cli.py#L20).
 
 Both modes read and write the same SQLite schema, so an agent session and a batch script can share a knowledge base.
 
 ### The compounding asymmetry
 Left side of the pipeline is permanent and deterministic; right side is ephemeral and probabilistic. Do not blur this line:
 
-- **Sources** ([db.py](src/aleph/db.py), table `sources`) — immutable, sha256-hashed, re-ingest is a no-op. `source-replace` is the atomic primitive for in-place updates.
-- **Source metadata** (`source_metadata`) — typed per-domain JSON blob (`legal | scientific | policy | corporate | generic`). Fields are validated (not fabricated) in [authority.py](src/aleph/authority.py). Authority ranking is deterministic: legal uses `(authority_level, specificity, issued_at)`; scientific uses `(peer_reviewed, citation_count, published_at)`. Any source can be retracted, with a recorded reason (a source without metadata gets the `generic` domain); it's atomic over metadata + claims + concept staleness + view cache. `Store.retract_source(id, reason)` and `authority.retract_source` are the same operation. Retraction state changes only through `source-retract` / `source-unretract` (`source-authority-set` refuses with `retraction_state_change`). `claims.retracted_cause` (`source` | `disposition`) lets unretract revive only what the source retraction took out, never a claim a `retracted` disposition dropped.
+- **Sources** ([db.py](src/citefall/db.py), table `sources`) — immutable, sha256-hashed, re-ingest is a no-op. `source-replace` is the atomic primitive for in-place updates.
+- **Source metadata** (`source_metadata`) — typed per-domain JSON blob (`legal | scientific | policy | corporate | generic`). Fields are validated (not fabricated) in [authority.py](src/citefall/authority.py). Authority ranking is deterministic: legal uses `(authority_level, specificity, issued_at)`; scientific uses `(peer_reviewed, citation_count, published_at)`. Any source can be retracted, with a recorded reason (a source without metadata gets the `generic` domain); it's atomic over metadata + claims + concept staleness + view cache. `Store.retract_source(id, reason)` and `authority.retract_source` are the same operation. Retraction state changes only through `source-retract` / `source-unretract` (`source-authority-set` refuses with `retraction_state_change`). `claims.retracted_cause` (`source` | `disposition`) lets unretract revive only what the source retraction took out, never a claim a `retracted` disposition dropped.
 - **Claims** (`claims`) — `(subject, predicate, object, span_start, span_end, confidence, status)` tuples with `status ∈ {active, superseded, retracted}`. The span is the canonical form; the triple is just the index card. `add_claim` normalizes subject + predicate through `resolve_subject` (alias-aware), so three users writing "Tesla Batteries" / "tesla battery" / "Tesla Battery" collapse to one subject. `subject_aliases` provides manual canonicalization — aliases rewrite existing claims atomically, invalidate cached views, and **mark dependent concepts stale**.
-- **Claim conditions** (`claim_conditions`, WS-D) — a claim→claim link describing WHEN the target claim applies. `kind ∈ {sample, method, scope, limitation, assumption}`. `explicit=True` means stated verbatim; `explicit=False` means LLM-inferred. Never silently flip inferred to explicit — this is the honesty contract. `conditions_overlap(a, b)` (Jaccard) feeds contradiction disposition: if overlap is 0 or None, `reconcile` is downgraded to `dispute` (Invariant 3 in [contradictions.py](src/aleph/contradictions.py)).
+- **Claim conditions** (`claim_conditions`, WS-D) — a claim→claim link describing WHEN the target claim applies. `kind ∈ {sample, method, scope, limitation, assumption}`. `explicit=True` means stated verbatim; `explicit=False` means LLM-inferred. Never silently flip inferred to explicit — this is the honesty contract. `conditions_overlap(a, b)` (Jaccard) feeds contradiction disposition: if overlap is 0 or None, `reconcile` is downgraded to `dispute` (Invariant 3 in [contradictions.py](src/citefall/contradictions.py)).
 - **Concepts** (`concepts`, WS-A) — higher-order propositions grounded by a set of supporting claims. `inference_type ∈ {summary, generalization, synthesis}`. Lifecycle: `draft → active` after an LLM validator returns `GROUNDED` against the union of supporting spans, OR `draft → attested` via `concept-attest` (agent records an `attested_by` identifier + free-text `attestation_rationale` — the P1.2 escape hatch for fully-agent-mode runs); `active → stale` / `attested → stale` when any support claim is superseded/retracted/alias-rewritten (via `mark_concepts_stale_for_claims`); `stale → new concept` via `concept-rebuild`, which always creates a new row and supersedes the old (concepts are never mutated in place). v1 constraint: concepts cannot support other concepts — supports must be claims. `contradiction-dispose --rationale-concept` accepts both `active` and `attested`; `draft` concepts cannot be cited (the `concept-add` response surfaces a `"note"` when status stays at `draft` to make this explicit).
 - **Contradictions** (`contradictions` + `contradiction_rules`) — first-class nodes with:
   - `kind`: `numeric | categorical | negation | temporal | normative | unknown` (typed pre-filter classifier in `classify_pair`).
@@ -151,13 +153,13 @@ Left side of the pipeline is permanent and deterministic; right side is ephemera
   - `candidate_disposition` + `overlap_score` are written by the detector and preserved as the LLM's recommendation separate from the human/agent decision.
   - `cross_subject` + `relation_kind` + `justification` (P1.6) carry the same-subject-check escape valve. Set by `contradiction-add --cross-subject --relation-kind X --justification Y` where `X ∈ {regime-supersedes, rule-limits-rule, doctrinal-cross-ref}`. Cross-subject rows are surfaced distinctly in `contradiction-list` (via `--cross-subject-filter`) and in `contradiction-get`.
   - `list_contradictions_full` LEFT JOINs with `contradiction_rules` for the combined view.
-- **Views** (`view_cache`) — generated prose answers keyed by `sha256(question || json(context, sort_keys=True))`. Both `claim_ids` and `concept_ids` are stored. Invalidation is automatic in all the places that mutate the claim/concept graph (`supersede_claim`, `retract_source`, `add_alias`, `contradiction` dispose side-effects, `update_concept_status` to `superseded|invalidated`, `remove_source`) and the contradiction graph (every `add_contradiction*`, `update_contradiction_disposition`, the cascade's reopen, legacy `contradiction-resolve`: `_invalidate_cache_for_contradiction_tx` drops views citing either side). A legacy `contradiction-resolve --keep` without `--drop` counts as settled: its losing claim stays active but is excluded from expansion and counter-evidence. `Store.add_claim` leaves cached views alone (a new claim takes no support away from them); `claim-add` and `ingest` clear the cache because `ask`'s answers may now be incomplete. `Store.cache_view` indexes every ID cited in the text, declared or not. Cache helpers: `_invalidate_cache_for_claims` and `_invalidate_cache_for_concepts` in [db.py](src/aleph/db.py).
+- **Views** (`view_cache`) — generated prose answers keyed by `sha256(question || json(context, sort_keys=True))`. Both `claim_ids` and `concept_ids` are stored. Invalidation is automatic in all the places that mutate the claim/concept graph (`supersede_claim`, `retract_source`, `add_alias`, `contradiction` dispose side-effects, `update_concept_status` to `superseded|invalidated`, `remove_source`) and the contradiction graph (every `add_contradiction*`, `update_contradiction_disposition`, the cascade's reopen, legacy `contradiction-resolve`: `_invalidate_cache_for_contradiction_tx` drops views citing either side). A legacy `contradiction-resolve --keep` without `--drop` counts as settled: its losing claim stays active but is excluded from expansion and counter-evidence. `Store.add_claim` leaves cached views alone (a new claim takes no support away from them); `claim-add` and `ingest` clear the cache because `ask`'s answers may now be incomplete. `Store.cache_view` indexes every ID cited in the text, declared or not. Cache helpers: `_invalidate_cache_for_claims` and `_invalidate_cache_for_concepts` in [db.py](src/citefall/db.py).
 
 ### The grounding invariant
 A claim that cannot be located as a verbatim substring of its source is refused at write time:
-- [db.py:Store.add_claim](src/aleph/db.py) raises `InvalidSpan` for offsets that select no text (`str.find`'s -1 included) and `SourceNotFound` for an unknown source, whoever the caller is. `check_invariants` reports such claims in older stores (`claim_span_not_in_source`) and never repairs them.
-- [ingest.py:_locate_span](src/aleph/ingest.py) drops ungrounded claims from LLM extraction. A whitespace-tolerant fallback recovers legitimate spans where the LLM collapsed whitespace, but never paraphrases.
-- [agent_cli.py:cmd_claim_add](src/aleph/agent_cli.py) uses `content.find(span)` — there is no fuzzy match at the agent boundary. If your agent-composed span doesn't appear verbatim in the source, the write fails.
+- [db.py:Store.add_claim](src/citefall/db.py) raises `InvalidSpan` for offsets that select no text (`str.find`'s -1 included) and `SourceNotFound` for an unknown source, whoever the caller is. `check_invariants` reports such claims in older stores (`claim_span_not_in_source`) and never repairs them.
+- [ingest.py:_locate_span](src/citefall/ingest.py) drops ungrounded claims from LLM extraction. A whitespace-tolerant fallback recovers legitimate spans where the LLM collapsed whitespace, but never paraphrases.
+- [agent_cli.py:cmd_claim_add](src/citefall/agent_cli.py) uses `content.find(span)` — there is no fuzzy match at the agent boundary. If your agent-composed span doesn't appear verbatim in the source, the write fails.
 
 Concepts have a looser analog: the validator prompt requires every factual element of a concept's statement to be supported by the *union* of its support spans, returning `GROUNDED | PARTIAL | UNGROUNDED`. Only `GROUNDED` promotes a concept from `draft` to `active`.
 
@@ -167,13 +169,13 @@ Concepts have a looser analog: the validator prompt requires every factual eleme
 - `review_queue` rows target exactly one claim/contradiction/concept (FK `ON DELETE CASCADE`) or alias (`alias_from`, with the merge's `canonical_to` recorded in `details`; overwriting or undoing the alias closes its reviews as `obsolete`, and `check_invariants` reports `open_review_without_target` otherwise). At most one open row per (target, reason) (unique partial index). Re-enqueueing a finding identical to an accepted/rejected one returns that decision instead of re-queuing. `resolve_review` only records `accepted | rejected`; don't make it mutate the target.
 - `verifier.LayeredVerifier`: deterministic (verbatim restatement of the *whole* span ⇒ SUPPORTED, never a fragment; added number/date/unit/negation ⇒ UNSUPPORTED; entity flags and dropped negations are only hints) → optional entailer → LLM (`SUPPORTED | UNSUPPORTED | UNCERTAIN`; a failed or off-vocabulary call is UNCERTAIN, never UNSUPPORTED). In `ask` it maps SUPPORTED→GROUNDED, UNSUPPORTED→UNGROUNDED, UNCERTAIN→UNCERTAIN (ranked between PARTIAL and UNGROUNDED); a multi-citation sentence is checked against each cited span plus the other cited spans; a layered `ask` bypasses the view cache. `verifier.baseline_verdict` wraps `query._verify_span` — the exact check ask uses by default — so the eval compares like with like.
 
-- **Agent-written views** ([views.py](src/aleph/views.py)): `view-cache` runs every sentence through the layered verifier without its LLM layer. UNSUPPORTED sentences are refused unless `--allow-flagged` *and* `--attested-by`; UNCERTAIN or uncited ones leave the view `unverified` unless `--attested-by` vouches for them. The per-sentence result is stored in `view_cache.verification` (`supported | attested | unverified | flagged`), so an attestation never reads as a check that passed and a gap is always labelled (`view-get` adds a `note`). An unverified view never replaces a checked or attested one (`view_already_checked`). Cited IDs come from the text (plus `--claim-ids`), and concepts must be `active` or `attested`. `ask` only serves views with `method: "ask"`: it regenerates over agent-written ones and over views cached before the column existed.
+- **Agent-written views** ([views.py](src/citefall/views.py)): `view-cache` runs every sentence through the layered verifier without its LLM layer. UNSUPPORTED sentences are refused unless `--allow-flagged` *and* `--attested-by`; UNCERTAIN or uncited ones leave the view `unverified` unless `--attested-by` vouches for them. The per-sentence result is stored in `view_cache.verification` (`supported | attested | unverified | flagged`), so an attestation never reads as a check that passed and a gap is always labelled (`view-get` adds a `note`). An unverified view never replaces a checked or attested one (`view_already_checked`). Cited IDs come from the text (plus `--claim-ids`), and concepts must be `active` or `attested`. `ask` only serves views with `method: "ask"`: it regenerates over agent-written ones and over views cached before the column existed.
 
-### The query pipeline ([src/aleph/query.py](src/aleph/query.py))
+### The query pipeline ([src/citefall/query.py](src/citefall/query.py))
 The pipeline is always `SYNTHESIZE_V2` — v1 prompts are kept in the file for reference only.
 
 1. **Cache check** — hash is `sha256(question.lower().strip() || json(context, sort_keys=True))`. Hit returns immediately, including both `claim_ids` and `concept_ids`.
-2. **Retrieve claims** — `Retriever.search(keywords, limit)` from [retrieval.py](src/aleph/retrieval.py). `HybridRetriever` fuses retrievers by RRF (`ALEPH_RETRIEVER=hybrid` = lexical + embeddings). Defaults to `FTSRetriever` (SQLite FTS5 + BM25) when the store has `claims_fts` available, else `KeywordRetriever` (LIKE-based scoring). Plug in a different backend by passing an explicit `retriever=` — the rest of the pipeline is agnostic.
+2. **Retrieve claims** — `Retriever.search(keywords, limit)` from [retrieval.py](src/citefall/retrieval.py). `HybridRetriever` fuses retrievers by RRF (`ALEPH_RETRIEVER=hybrid` = lexical + embeddings). Defaults to `FTSRetriever` (SQLite FTS5 + BM25) when the store has `claims_fts` available, else `KeywordRetriever` (LIKE-based scoring). Plug in a different backend by passing an explicit `retriever=` — the rest of the pipeline is agnostic.
 3. **Context filter** — `_filter_claims_by_context` drops retracted (unless `include_retracted`) and filters by jurisdiction/date/domain using `source_metadata`. Drops are logged.
 3b. **Expand** (`_expand_evidence`, on unless `expand=False`) — add up to `retrieve_k // 2` claims that conflict with or are conditions of retrieved claims, context-filtered, each with an "included because" note; the claims block also lists each claim's conditions.
 4. **Retrieve concepts** — keyword match on `subject` OR `statement`, filtered to `status='active'`, ordered by confidence then `last_validated_at`. Default cap is `max(5, retrieve_k // 3)`.
@@ -183,13 +185,13 @@ The pipeline is always `SYNTHESIZE_V2` — v1 prompts are kept in the file for r
 8. **Cache** — write `{claim_ids, concept_ids}`: every ID the prose cites, shown to the synthesizer or not. If a cited ID doesn't exist or isn't citable, the view is not cached (`view_not_cached` in the log) and any older view under the key is dropped, plus `considered_claim_ids` (everything shown; not an invalidation index — filtered to active claims on read). Only default views (verified with the LLM verifier, expansion on) are cached. Adding, disposing, reopening or resolving a contradiction invalidates views citing either side (`_invalidate_cache_for_contradiction_tx`).
 9. **Read-time extras** — `claim_ids_unused` and `counter_evidence(store, cited)` are computed on every read, fresh or cached, so they never go stale in cached prose.
 
-### Errors ([src/aleph/errors.py](src/aleph/errors.py))
-Typed errors derive from `AlephError`, with a stable `code` (the one the CLI envelope emits) and details as attributes. Those that replaced a bare `ValueError` still subclass it. Use them in new library code instead of encoding IDs in a message; some older paths (e.g. `contradictions.dispose`) still raise plain `ValueError`.
+### Errors ([src/citefall/errors.py](src/citefall/errors.py))
+Typed errors derive from `CitefallError`, with a stable `code` (the one the CLI envelope emits) and details as attributes. Those that replaced a bare `ValueError` still subclass it. Use them in new library code instead of encoding IDs in a message; some older paths (e.g. `contradictions.dispose`) still raise plain `ValueError`.
 
-### LLM adapter boundary ([src/aleph/llm.py](src/aleph/llm.py))
-`LLM.complete` and `LLM.complete_json` are the only two methods any other module calls. `complete_json` strips ```json fences and retries once with a "re-emit as strict JSON" nudge on parse failure. To swap Anthropic for another provider, rewrite this file — nothing else imports the SDK. `anthropic` is an optional extra, imported only when `LLM()` is constructed; the rest of aleph has no dependencies, and `import aleph` must stay free of side effects (no log handlers, no SDK import).
+### LLM adapter boundary ([src/citefall/llm.py](src/citefall/llm.py))
+`LLM.complete` and `LLM.complete_json` are the only two methods any other module calls. `complete_json` strips ```json fences and retries once with a "re-emit as strict JSON" nudge on parse failure. To swap Anthropic for another provider, rewrite this file — nothing else imports the SDK. `anthropic` is an optional extra, imported only when `LLM()` is constructed; the rest of aleph has no dependencies, and `import citefall` must stay free of side effects (no log handlers, no SDK import).
 
-### Subject normalization ([src/aleph/normalization.py](src/aleph/normalization.py))
+### Subject normalization ([src/citefall/normalization.py](src/citefall/normalization.py))
 Deterministic and locale-aware. The `Normalizer` protocol exposes a single `normalize(s: str) -> str` method; two implementations ship:
 
 - **`EnglishNormalizer`** (locale `en`, default): lowercase → collapse whitespace → strip non-`\w\s-` → singularize the last word with simple rules (`-ies → -y`, `-sses → -ss`, trailing `-s` unless `-ss`/`-us`).
@@ -197,11 +199,11 @@ Deterministic and locale-aware. The `Normalizer` protocol exposes a single `norm
 
 Every `add_claim` and both sides of `resolve_subject` dispatch through `Store.normalize_subject`, which calls the store's configured normalizer. Pass `--locale it` the first time you open a store (or `config-set locale it` later) to switch. Existing aliases were normalized under the old locale's rules, so switching mid-corpus is a deliberate migration — `Store.__init__` refuses to switch implicitly.
 
-### Retrieval pluggability ([src/aleph/retrieval.py](src/aleph/retrieval.py))
+### Retrieval pluggability ([src/citefall/retrieval.py](src/citefall/retrieval.py))
 `query.query()` calls the `Retriever` protocol, not `Store.search_claims` directly. Three implementations ship: `KeywordRetriever` (LIKE), `FTSRetriever` (FTS5 + BM25), `EmbeddingRetriever` (sentence-transformers + cached `claim_embeddings` table; optional dep). `default_retriever(store)` honours `ALEPH_RETRIEVER=keyword|fts|embedding` and otherwise picks FTS when available. Plug in a new backend by implementing the single-method protocol and passing `retriever=` to `query()` — the rest of the pipeline is agnostic.
 
 ### Storage layout
-`Store` is the only class that knows SQLite ([src/aleph/db.py](src/aleph/db.py)). The `SCHEMA` constant is applied with `CREATE TABLE IF NOT EXISTS`, plus `_run_alters` for idempotent column additions (each `ALTER` swallows SQLite's "duplicate column" error). `_init_fts` sets up the `claims_fts` virtual table, triggers, and a backfill; if FTS5 isn't available (ancient/stripped SQLite build) the store silently falls back to LIKE search. `PRAGMA foreign_keys = ON`, `journal_mode = WAL`, `busy_timeout = 5000` — the minimum viable multi-writer story for SQLite.
+`Store` is the only class that knows SQLite ([src/citefall/db.py](src/citefall/db.py)). The `SCHEMA` constant is applied with `CREATE TABLE IF NOT EXISTS`, plus `_run_alters` for idempotent column additions (each `ALTER` swallows SQLite's "duplicate column" error). `_init_fts` sets up the `claims_fts` virtual table, triggers, and a backfill; if FTS5 isn't available (ancient/stripped SQLite build) the store silently falls back to LIKE search. `PRAGMA foreign_keys = ON`, `journal_mode = WAL`, `busy_timeout = 5000` — the minimum viable multi-writer story for SQLite.
 
 Tables:
 - `sources`, `claims`, `subject_aliases`, `contradictions`, `view_cache` — the original core.
@@ -232,10 +234,10 @@ A reopen sets `disposition='unresolved'`, records `reopened_from` and `reopened_
 Alias merges are logged in `alias_events` and `alias_rewrites` (one row per rewritten claim, with its old subject), so `undo_alias` can restore them.
 
 ## When modifying this codebase
-- **Changing retrieval**: prefer a new `Retriever` subclass in [retrieval.py](src/aleph/retrieval.py) and a `default_retriever` tweak. `Store.search_claims` and `Store.search_claims_fts` are the existing backends; don't push ranking decisions into `query()`.
-- **Changing the LLM provider**: rewrite `src/aleph/llm.py` only. Preserve `complete`/`complete_json`.
+- **Changing retrieval**: prefer a new `Retriever` subclass in [retrieval.py](src/citefall/retrieval.py) and a `default_retriever` tweak. `Store.search_claims` and `Store.search_claims_fts` are the existing backends; don't push ranking decisions into `query()`.
+- **Changing the LLM provider**: rewrite `src/citefall/llm.py` only. Preserve `complete`/`complete_json`.
 - **Changing the storage backend** (e.g. Postgres): the target is `Store`; the schema ports over. Keep `clear_cache` / cascade semantics and the two `_invalidate_cache_for_*` helpers intact.
-- **Adding an agent command**: add the handler to [agent_cli.py](src/aleph/agent_cli.py), register it inside `register_agent_commands` (it returns the set of registered command names, so the dispatcher in [cli.py](src/aleph/cli.py) picks it up without a hand-maintained list). Agent commands take `(args, store)`; API-mode ones take `(args)`. If the new command needs an LLM, add its name to the `LLM_COMMANDS` set at [cli.py:20](src/aleph/cli.py#L20).
+- **Adding an agent command**: add the handler to [agent_cli.py](src/citefall/agent_cli.py), register it inside `register_agent_commands` (it returns the set of registered command names, so the dispatcher in [cli.py](src/citefall/cli.py) picks it up without a hand-maintained list). Agent commands take `(args, store)`; API-mode ones take `(args)`. If the new command needs an LLM, add its name to the `LLM_COMMANDS` set at [cli.py:20](src/citefall/cli.py#L20).
 - **Any mutation that could make a cached view stale** must invalidate in the same transaction. For claims leaving the active set, call `self._on_claims_deactivated_tx(cx, claim_ids, cause=...)`. For other claim mutations (e.g. subject rewrites), use `_invalidate_cache_for_claims(cx, claim_ids, cause=...)` and `_mark_concepts_stale_for_claims_tx(cx, claim_ids, cause=...)` together; for concept mutations use `_invalidate_cache_for_concepts`; for anything that adds a contradiction or changes its status/disposition, `_invalidate_cache_for_contradiction_tx`. The existing patterns live in `supersede_claim`, `add_alias`, `remove_source`, `retract_source`, `update_concept_status`, and `contradictions.dispose`.
 - **The `--span` contract on `claim-add` is verbatim substring match**. Don't add fuzzy-match fallbacks at the agent boundary — ungrounded claims must fail loudly, not silently drift. The ingest path has a whitespace-tolerant fallback but never paraphrases.
 - **Never silently flip `explicit` on a claim_condition** from False to True. Inferred conditions stay inferred until a human/agent upgrades them.

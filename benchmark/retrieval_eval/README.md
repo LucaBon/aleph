@@ -41,11 +41,11 @@ A `relevant` entry matches every active claim whose source path ends with the pa
 ## Running
 
 ```bash
-python -m aleph.retrieval_eval --db aleph.db \
+python -m citefall.retrieval_eval --db aleph.db \
     --queries benchmark/retrieval_eval/corpus_queries.jsonl \
     --retriever fts,keyword,embedding,hybrid -k 10 --out retrieval.json
 
-python -m aleph.retrieval_eval --from-ground-truth benchmark/ground_truth.json \
+python -m citefall.retrieval_eval --from-ground-truth benchmark/ground_truth.json \
     --queries benchmark/retrieval_eval/benchmark_queries.jsonl --retriever fts,keyword -k 5
 ```
 

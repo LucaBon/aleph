@@ -895,7 +895,7 @@ def query(
     `concept_k` controls how many concepts to retrieve (default max(5, retrieve_k // 3)).
 
     `verifier` swaps the claim-citation check for a
-    :class:`~aleph.verifier.LayeredVerifier` (opt-in until the verifier eval
+    :class:`~citefall.verifier.LayeredVerifier` (opt-in until the verifier eval
     shows it beats the default). Its verdicts map SUPPORTED -> GROUNDED,
     UNSUPPORTED -> UNGROUNDED, UNCERTAIN -> UNCERTAIN; reasons are prefixed
     with the deciding layer. Concept citations keep the union-of-spans check.

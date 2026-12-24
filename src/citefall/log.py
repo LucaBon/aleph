@@ -3,7 +3,7 @@
 Aleph's correctness depends on operator introspection — the worst outcomes
 (silently dropped claims, stale caches, verifier errors coerced to UNGROUNDED)
 are invisible without this. Keep the surface tiny: one `log(event, **fields)`
-helper on the standard ``aleph`` logger.
+helper on the standard ``citefall`` logger.
 
 As a library Aleph attaches no output of its own: the host application's
 logging configuration decides. The CLI calls :func:`configure_cli_logging`,
@@ -17,7 +17,7 @@ import os
 import sys
 import time
 
-_logger = logging.getLogger("aleph")
+_logger = logging.getLogger("citefall")
 _logger.addHandler(logging.NullHandler())
 
 

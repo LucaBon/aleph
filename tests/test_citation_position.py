@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import pytest
 
-from aleph.db import Store
-from aleph.query import _split_sentences, query
+from citefall.db import Store
+from citefall.query import _split_sentences, query
 
 SPANS = ["Tests found 88% capacity.", "Packs weigh 480 kg.", "Packs last 8 years."]
 

@@ -17,7 +17,7 @@ either decides or passes; the first decision wins.
 Verdicts: SUPPORTED, UNSUPPORTED, or UNCERTAIN (no layer could decide; a
 human should look). ``baseline_verdict`` runs the verifier ``ask`` uses by
 default on the same three-way scale, so the two can be compared on the
-labeled eval set (``aleph.verifier_eval``).
+labeled eval set (``citefall.verifier_eval``).
 """
 from __future__ import annotations
 

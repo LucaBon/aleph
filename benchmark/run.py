@@ -28,10 +28,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from aleph.db import Store, normalize_subject  # noqa: E402
-from aleph.ingest import ingest_file  # noqa: E402
-from aleph.lint import lint as lint_cmd  # noqa: E402
-from aleph.query import query as query_cmd, _split_sentences, _parse_citations  # noqa: E402
+from citefall.db import Store, normalize_subject  # noqa: E402
+from citefall.ingest import ingest_file  # noqa: E402
+from citefall.lint import lint as lint_cmd  # noqa: E402
+from citefall.query import query as query_cmd, _split_sentences, _parse_citations  # noqa: E402
 
 from fake_llm import BenchmarkFakeLLM, load_ground_truth  # noqa: E402
 

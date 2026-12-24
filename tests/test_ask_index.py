@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from aleph.db import Store, check_invariants
-from aleph.query import query
+from citefall.db import Store, check_invariants
+from citefall.query import query
 
 Q = "battery capacity"
 

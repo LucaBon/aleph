@@ -20,7 +20,7 @@ One JSON object per line:
 |---|---|---|
 | `id` | yes | Unique pair id |
 | `span` | yes | The cited span, verbatim from the source |
-| `context` | no | The span's context window (`aleph.fidelity.context_window`) |
+| `context` | no | The span's context window (`citefall.fidelity.context_window`) |
 | `sentence` | yes | The sentence that cites the span |
 | `label` | yes | `SUPPORTED` or `UNSUPPORTED` |
 | `error_type` | for `UNSUPPORTED` | What is wrong, e.g. `number`, `date`, `negation`, `entity-swap`, `scope`, `overgeneralization`, `addition`, `contradiction`, `outside-context` |
@@ -45,15 +45,15 @@ This rule makes three draft pairs (`v021`, `v035`, `v037`) `UNSUPPORTED` with `e
 
 ```bash
 # No API key: the layered verifier's deterministic layer on its own
-python -m aleph.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
+python -m citefall.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
     --verifier deterministic --out det.json
 
 # Baseline: ask's default span check (needs ANTHROPIC_API_KEY)
-python -m aleph.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
+python -m citefall.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
     --verifier baseline --out baseline.json
 
 # Layered: deterministic -> entailment (if ALEPH_ENTAILER=nli) -> LLM
-python -m aleph.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
+python -m citefall.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
     --verifier layered --out layered.json
 ```
 

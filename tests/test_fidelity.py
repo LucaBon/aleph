@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from aleph.fidelity import check_fidelity, context_window
+from citefall.fidelity import check_fidelity, context_window
 
 FIXTURE = Path(__file__).parent / "fixtures" / "fidelity_seeded.json"
 CASES = json.loads(FIXTURE.read_text(encoding="utf-8"))["cases"]

@@ -6,10 +6,10 @@ import json
 
 import pytest
 
-from aleph.cli import main
-from aleph.db import Store
-from aleph.query import query
-from aleph.views import split_view
+from citefall.cli import main
+from citefall.db import Store
+from citefall.query import query
+from citefall.views import split_view
 
 SPAN = "Model S packs retain about 90% of their original capacity."
 OTHER = "The warranty covers 8 years."

@@ -17,7 +17,7 @@ and a query with no resolvable entry is left out of the means.
 
 Run::
 
-    python -m aleph.retrieval_eval --db aleph.db \\
+    python -m citefall.retrieval_eval --db aleph.db \\
         --queries benchmark/retrieval_eval/corpus_queries.jsonl \\
         --retriever fts,keyword,embedding,hybrid -k 10 [--out R.json]
 
@@ -145,7 +145,7 @@ def _retriever(name: str, store: Store):
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m aleph.retrieval_eval",
+    ap = argparse.ArgumentParser(prog="python -m citefall.retrieval_eval",
                                  description=__doc__.split("\n\n")[0])
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--db", help="store to evaluate against")

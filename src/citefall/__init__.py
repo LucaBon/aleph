@@ -1,11 +1,13 @@
 """Aleph: stateless-view knowledge base for LLMs.
 
+The package is ``citefall``; the command line tool is still ``aleph``.
+
 Core idea: atomic claims with source spans are the compounding primitive;
 prose views are ephemeral, regenerable, and verified against source at read time.
 """
 from .db import Store
 from .errors import (
-    AlephError, DuplicateContent, InactiveCitation, InvalidSpan,
+    CitefallError, DuplicateContent, InactiveCitation, InvalidSpan,
     MissingDependency, RetractionRefused, SchemaVersionError, SourceNotFound,
     UncitableConcept,
 )
@@ -20,7 +22,7 @@ __all__ = [
     "ingest_file", "ingest_paths",
     "query", "QueryResult", "Citation",
     "lint", "resolve_by_recency", "resolve_by_source_date",
-    "AlephError", "DuplicateContent", "InactiveCitation", "InvalidSpan",
+    "CitefallError", "DuplicateContent", "InactiveCitation", "InvalidSpan",
     "MissingDependency", "RetractionRefused", "SchemaVersionError",
     "SourceNotFound", "UncitableConcept",
 ]

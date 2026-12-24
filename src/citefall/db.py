@@ -278,7 +278,7 @@ def _run_alters(conn: sqlite3.Connection) -> None:
         # Phase 3: every claim a view's synthesizer saw, cited or not. Not an
         # invalidation index; filtered to active claims when read.
         "ALTER TABLE view_cache ADD COLUMN considered_claim_ids TEXT NOT NULL DEFAULT '[]'",
-        # How the view was checked (JSON; see aleph.views.verification_record,
+        # How the view was checked (JSON; see citefall.views.verification_record,
         # and `ask`'s {"method": "ask"}). NULL: cached before this was
         # recorded, or by a caller that didn't say.
         "ALTER TABLE view_cache ADD COLUMN verification TEXT",
@@ -2169,7 +2169,7 @@ class Store:
         """Retract a source of any domain, recording ``reason``, and run the
         cascade on its claims. The source itself stays: retraction is part of
         the record. Returns the number of claims retracted. Reversible with
-        :func:`aleph.authority.unretract_source`."""
+        :func:`citefall.authority.unretract_source`."""
         from .authority import retract_source
 
         return retract_source(self, source_id, reason)["claims_retracted"]

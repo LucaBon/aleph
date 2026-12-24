@@ -61,7 +61,7 @@ Write the opinion with this structure (adapt to domain):
 4. **Mitigating circumstances / attenuanti / imputabilità** — same.
 5. **Effective penalty range** — combining the above.
 6. **Dispositional tensions** — cite relevant entries from `contradiction-list --all` and explain which rule governs this fact pattern.
-7. **Gaps / Flagged for expert review** — use **this exact phrase**, matching the `gap` disposition handling in [query.py](../../src/aleph/query.py).
+7. **Gaps / Flagged for expert review** — use **this exact phrase**, matching the `gap` disposition handling in [query.py](../../src/citefall/query.py).
 
 **Citation contract (mirrors SYNTHESIZE_V2):**
 - Every factual sentence ends with `[claim:ID]` or `[concept:ID]`, possibly `[claim:1,5,12]`.

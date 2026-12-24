@@ -18,11 +18,11 @@ Rates (UNCERTAIN goes to a human, so it is never an accept):
 
 Run::
 
-    python -m aleph.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \\
+    python -m citefall.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \\
         --verifier baseline|layered|deterministic [--mock-llm F] [--out R.json]
 
 ``baseline`` is ask's default span check; ``layered`` is
-:class:`aleph.verifier.LayeredVerifier` (entailment layer on with
+:class:`citefall.verifier.LayeredVerifier` (entailment layer on with
 ``ALEPH_ENTAILER=nli``); ``deterministic`` is the layered verifier with no
 LLM or entailer, so it needs no API key.
 """
@@ -126,7 +126,7 @@ def evaluate(pairs: list[dict], name: str, llm=None) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m aleph.verifier_eval",
+    ap = argparse.ArgumentParser(prog="python -m citefall.verifier_eval",
                                  description=__doc__.split("\n\n")[0])
     ap.add_argument("--pairs", required=True)
     ap.add_argument("--verifier", required=True,

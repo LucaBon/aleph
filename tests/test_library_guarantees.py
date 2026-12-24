@@ -7,12 +7,12 @@ import sys
 
 import pytest
 
-import aleph
-from aleph import authority
-from aleph.cli import main
-from aleph.db import Store
-from aleph.errors import (
-    AlephError, DuplicateContent, InactiveCitation, InvalidSpan,
+import citefall
+from citefall import authority
+from citefall.cli import main
+from citefall.db import Store
+from citefall.errors import (
+    CitefallError, DuplicateContent, InactiveCitation, InvalidSpan,
     MissingDependency, RetractionRefused, SourceNotFound, UncitableConcept,
 )
 
@@ -168,14 +168,14 @@ def test_replace_source_names_the_duplicate(store):
 def test_errors_stay_catchable_as_before():
     for err in (InvalidSpan, SourceNotFound, DuplicateContent, InactiveCitation,
                 UncitableConcept, RetractionRefused):
-        assert issubclass(err, AlephError) and issubclass(err, ValueError)
-        assert getattr(aleph, err.__name__) is err
+        assert issubclass(err, CitefallError) and issubclass(err, ValueError)
+        assert getattr(citefall, err.__name__) is err
 
 
 def test_llm_without_anthropic_says_what_to_install(tmp_path, capsys, monkeypatch):
     monkeypatch.setitem(sys.modules, "anthropic", None)
     with pytest.raises(MissingDependency, match="pip install anthropic"):
-        aleph.LLM()
+        citefall.LLM()
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     monkeypatch.delenv("ALEPH_LLM_FIXTURES", raising=False)
     db = str(tmp_path / "m.db")
@@ -186,7 +186,7 @@ def test_llm_without_anthropic_says_what_to_install(tmp_path, capsys, monkeypatc
 
 
 def test_import_has_no_side_effects():
-    code = ("import sys, logging, aleph; lg = logging.getLogger('aleph'); "
+    code = ("import sys, logging, citefall; lg = logging.getLogger('citefall'); "
             "assert 'anthropic' not in sys.modules; assert lg.propagate; "
             "assert [type(h) for h in lg.handlers] == [logging.NullHandler]")
     subprocess.run([sys.executable, "-c", code], check=True)
@@ -195,7 +195,7 @@ def test_import_has_no_side_effects():
 def test_piped_output_is_utf8(tmp_path):
     src = tmp_path / "arrow.txt"
     src.write_text("A → B", encoding="utf-8")
-    env_cmd = [sys.executable, "-X", "utf8=0", "-m", "aleph.cli", "--db", str(tmp_path / "u.db")]
+    env_cmd = [sys.executable, "-X", "utf8=0", "-m", "citefall.cli", "--db", str(tmp_path / "u.db")]
     for args in (["source-add", str(src)], ["source-get", "1"]):
         out = subprocess.run(env_cmd + args, capture_output=True, check=True).stdout
     assert json.loads(out.decode("utf-8"))["data"]["content"] == "A → B"
