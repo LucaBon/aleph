@@ -4,10 +4,11 @@
         --pairs benchmark/verifier_eval/pairs.jsonl benchmark/verifier_eval/candidates_it.jsonl \\
         --labels luca=labels_luca.json [other=labels_other.json] --out human_pairs.jsonl
 
-A labels file is ``{"answers": {"<pair id>": {"v": "S" | "U" | "D"}}}``:
-supported, unsupported, doubtful. The draft label is never used as a
-judgement. A pair is kept only if every labeler judged it, none was doubtful
-and all agree; everything else is counted and dropped. ``error_type`` is the
+A labels file is ``{"answers": {"<pair id>": {"v": "S" | "U" | "C" | "D"}}}``:
+supported, unsupported, missing context (nothing shown contradicts the
+sentence, but it presupposes something not shown), doubtful. The draft label is never used as a
+judgement. A pair is kept only if every labeler judged it, none said missing
+context or doubtful, and all agree; everything else is counted and dropped. ``error_type`` is the
 draft's when the human also said UNSUPPORTED, else ``unspecified``.
 """
 from __future__ import annotations
@@ -41,13 +42,15 @@ def apply(pairs: list[dict], labels: dict[str, dict]) -> tuple[list[dict], dict]
     for who, answers in labels.items():
         if unknown := sorted(set(answers) - ids):
             raise ValueError(f"{who}: unknown pair ids {unknown[:5]}")
-        if bad := sorted(i for i, a in answers.items() if a.get("v") not in ("S", "U", "D")):
+        if bad := sorted(i for i, a in answers.items() if a.get("v") not in ("S", "U", "C", "D")):
             raise ValueError(f"{who}: bad verdict for {bad[:5]}")
-    out, n = [], Counter(kept=0, unjudged=0, doubtful=0, disagreement=0)
+    out, n = [], Counter(kept=0, unjudged=0, missing_context=0, doubtful=0, disagreement=0)
     for p in pairs:
         votes = [a[p["id"]]["v"] if p["id"] in a else None for a in labels.values()]
         if None in votes:
             n["unjudged"] += 1
+        elif "C" in votes:
+            n["missing_context"] += 1
         elif "D" in votes:
             n["doubtful"] += 1
         elif len(set(votes)) > 1:
@@ -65,7 +68,7 @@ def apply(pairs: list[dict], labels: dict[str, dict]) -> tuple[list[dict], dict]
                                         for p in pairs if p["id"] == q["id"])}
     if len(labels) == 2:
         a, b = labels.values()
-        both = [i for i in a if i in b and "D" not in (a[i]["v"], b[i]["v"])]
+        both = [i for i in a if i in b and {a[i]["v"], b[i]["v"]} <= set(VERDICT)]
         report["kappa"] = kappa([a[i]["v"] for i in both], [b[i]["v"] for i in both])
     return out, report
 

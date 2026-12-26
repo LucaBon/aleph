@@ -10,7 +10,7 @@ Measures how often a citation verifier accepts a sentence its span doesn't suppo
 
 To get the Phase 2 exit numbers:
 
-1. Have a person judge the 204 pairs without seeing the draft labels or error types, in shuffled order. "Doubtful" is allowed, and drops the pair. A second labeler is strongly advised: pairs on which the two disagree are dropped, and Cohen's kappa is reported.
+1. Have a person judge the 204 pairs without seeing the draft labels or error types, in shuffled order. "Doubtful" is allowed, and drops the pair. So does "missing context": the sentence presupposes something the shown text leaves out (which crime, law or year), without being contradicted by it. Those are counted apart, because the fault is in how the pair was cut, not in the sentence; publish their number with the rates. A second labeler is strongly advised: pairs on which the two disagree are dropped, and Cohen's kappa is reported.
 2. Turn the judgements into a pair file. Draft labels are never used as judgements:
 
    ```bash

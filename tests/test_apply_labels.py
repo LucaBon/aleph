@@ -43,6 +43,12 @@ def test_two_labelers_must_agree():
     assert rep["disagreement"] == 1 and rep["kappa"] == pytest.approx(0.5)
 
 
+def test_missing_context_is_counted_apart_and_dropped():
+    out, rep = mod.apply([_p("a"), _p("b")], {"h": _a(a="C", b="S")})
+    assert [p["id"] for p in out] == ["b"]
+    assert (rep["missing_context"], rep["doubtful"]) == (1, 0)
+
+
 def test_bad_input_is_refused():
     with pytest.raises(ValueError, match="unknown"):
         mod.apply([_p("a")], {"h": _a(z="S")})
