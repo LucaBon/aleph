@@ -7,7 +7,7 @@ description: Build and query a grounded knowledge base from documents. Use this 
 
 Aleph is a Python CLI (`aleph`) that stores **atomic claims with source spans**, not LLM-authored pages. You — the agent — do the reading, reasoning, and writing. The CLI does the persisting and retrieval. There is no hidden LLM behind aleph; your responses *are* the synthesis.
 
-Install with `pip install git+https://github.com/LucaBon/aleph`. Database defaults to `./aleph.db` (per-project) or `~/.aleph/aleph.db`.
+Install with `pip install citefall`. Database defaults to `./aleph.db` (per-project) or `~/.aleph/aleph.db`.
 
 ## Core principle
 

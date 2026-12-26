@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "citefall"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Stateless-view knowledge base for LLMs: atomic claims with source spans, verified on every read."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -48,12 +48,16 @@ aleph = "citefall.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/LucaBon/aleph"
+Changelog = "https://github.com/LucaBon/aleph/blob/HEAD/CHANGELOG.md"
 Issues = "https://github.com/LucaBon/aleph/issues"
+
+[tool.hatch.version]
+path = "src/citefall/__init__.py"
 
 [tool.hatch.build.targets.sdist]
 # corpus/ holds third-party texts that must not be redistributed on PyPI;
 # the others only serve people working in the repository.
-exclude = ["/corpus", "/skills", "/CLAUDE.md"]
+exclude = ["/corpus", "/skills", "/docs", "/.github", "/CLAUDE.md"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/citefall"]
