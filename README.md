@@ -4,7 +4,7 @@
 
 Aleph is a knowledge base built around auditability and reversibility. Each answer sentence cites atomic claims, and each claim points to an exact, verbatim span of an immutable source. When a claim or source turns out to be wrong, you retract it: every cached answer, concept and contradiction resolution that depended on it is invalidated, and answers regenerate without it.
 
-What we can claim today, and what we can't yet, is tracked in [docs/roadmap.md](docs/roadmap.md). In short, the retraction cascade is deterministic code that we are putting under invariant and canary-leakage tests. The verifier's accuracy has **not** been measured against human labels yet, so treat its verdicts as a triage signal, not a guarantee.
+What we can claim today, and what we can't yet, is tracked in [docs/roadmap.md](https://github.com/LucaBon/aleph/blob/HEAD/docs/roadmap.md). In short, the retraction cascade is deterministic code that we are putting under invariant and canary-leakage tests. The verifier's accuracy has **not** been measured against human labels yet, so treat its verdicts as a triage signal, not a guarantee.
 
 This is an implementation of the "Claim Layer" — a response to Karpathy's [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) pattern that keeps the compounding benefit while eliminating the main failure modes (hallucination propagation, lost provenance, silent drift, deletion pain).
 
@@ -25,9 +25,9 @@ Nothing synthetic is ever the source of truth. Any wrong claim can be removed an
 
 ## Smoke test
 
-> **Smoke test, not an evaluation.** These numbers come from a deterministic *fake* LLM on a 3-source toy corpus. They show that the pipeline's mechanics work end to end; they say nothing about accuracy on real data. The real evaluation plan is in [docs/roadmap.md](docs/roadmap.md).
+> **Smoke test, not an evaluation.** These numbers come from a deterministic *fake* LLM on a 3-source toy corpus. They show that the pipeline's mechanics work end to end; they say nothing about accuracy on real data. The real evaluation plan is in [docs/roadmap.md](https://github.com/LucaBon/aleph/blob/HEAD/docs/roadmap.md).
 
-The numbers below come from [`benchmark/run.py`](benchmark/run.py) against a 3-source corpus under [`benchmark/corpus/`](benchmark/corpus/) with four seeded cross-source contradictions. The fake LLM is deterministic; running the script reproduces the numbers exactly. A live version using the Anthropic API is at [`benchmark/run_live.py`](benchmark/run_live.py).
+The numbers below come from [`benchmark/run.py`](https://github.com/LucaBon/aleph/blob/HEAD/benchmark/run.py) against a 3-source corpus under [`benchmark/corpus/`](https://github.com/LucaBon/aleph/tree/HEAD/benchmark/corpus/) with four seeded cross-source contradictions. The fake LLM is deterministic; running the script reproduces the numbers exactly. A live version using the Anthropic API is at [`benchmark/run_live.py`](https://github.com/LucaBon/aleph/blob/HEAD/benchmark/run_live.py).
 
 <!-- BENCHMARK:START -->
 | Metric | With Aleph | Without Aleph |
@@ -115,14 +115,15 @@ The key asymmetry: **the left side is permanent and deterministic; the right sid
 No API key. The agent — Claude Code or any comparable coding agent — *is* the LLM. Aleph becomes a set of deterministic CLI commands the agent drives. The agent reads files, decides on claims, persists them; later reads claims and composes cited answers.
 
 ```bash
-pip install git+https://github.com/LucaBon/aleph   # not on PyPI yet; no ANTHROPIC_API_KEY needed for agent mode
-cp -r skills/aleph ~/.claude/skills/   # or wherever your agent looks for skills
+pip install citefall   # installs the `aleph` command; no ANTHROPIC_API_KEY needed for agent mode
+git clone https://github.com/LucaBon/aleph   # the skill files live in the repository
+mkdir -p ~/.claude/skills && cp -r aleph/skills/aleph ~/.claude/skills/   # or wherever your agent looks for skills
 ```
 
 Then inside Claude Code:
 
 ```
-> ingest ~/papers/*.pdf into a knowledge base
+> ingest ~/papers/*.md into a knowledge base
 > what does my research say about attention head pruning?
 > find any contradictions between the papers I've added
 ```
@@ -182,11 +183,11 @@ aleph provenance 148                  # full chain for one claim
 aleph report --format markdown        # one-shot diagnostic snapshot
 ```
 
-For CI, smoke tests, or offline work against the full LLM-gated pipeline (ingest, ask, contradiction-scan, concept-validate, …), set `ALEPH_LLM_FIXTURES=path/to/fixtures.json` or pass `--mock-llm path/to/fixtures.json`. The [`MockLLM`](src/citefall/llm.py) adapter reads canned responses keyed by system/user prompt substrings or sha256 hashes.
+For CI, smoke tests, or offline work against the full LLM-gated pipeline (ingest, ask, contradiction-scan, concept-validate, …), set `ALEPH_LLM_FIXTURES=path/to/fixtures.json` or pass `--mock-llm path/to/fixtures.json`. The [`MockLLM`](https://github.com/LucaBon/aleph/blob/HEAD/src/citefall/llm.py) adapter reads canned responses keyed by system/user prompt substrings or sha256 hashes.
 
 ### Mode 2: Direct API
 
-Install the `anthropic` package (`pip install anthropic`), set `ANTHROPIC_API_KEY`, and the original three high-level commands (`aleph ingest`, `aleph ask`, `aleph lint`) will call the API internally. Useful for batch processing or scripting without an agent in the loop.
+Install the `anthropic` package (`pip install 'citefall[anthropic]'`), set `ANTHROPIC_API_KEY`, and the original three high-level commands (`aleph ingest`, `aleph ask`, `aleph lint`) will call the API internally. Useful for batch processing or scripting without an agent in the loop.
 
 ```bash
 export ANTHROPIC_API_KEY=sk-...
@@ -207,7 +208,7 @@ python benchmark/run.py
 
 The first two run the existing end-to-end pipeline and CLI tests. The third runs the benchmark that produces the numbers in the [smoke test](#smoke-test).
 
-The verifier eval ([benchmark/verifier_eval/](benchmark/verifier_eval/)) measures false-accept and false-reject rates on labeled sentence/span pairs. Its current pairs are draft labels awaiting human review, so it produces no publishable rates yet.
+The verifier eval ([benchmark/verifier_eval/](https://github.com/LucaBon/aleph/tree/HEAD/benchmark/verifier_eval/)) measures false-accept and false-reject rates on labeled sentence/span pairs. Its current pairs are draft labels awaiting human review, so it produces no publishable rates yet.
 
 ## Commands
 
@@ -323,11 +324,11 @@ aleph clear-cache
 
 `--extract-conditions` runs a pre-pass that pulls scope/method/sample/limitation/assumption claims from the whole document and links every atomic claim from that source to them. `--context` on `ask` filters the retrieved claim set by `source_metadata` (jurisdiction prefix-match, date vs `effective_at`/`expires_at`, domain, `include_retracted`). Different contexts cache independently.
 
-Global flags: `--db PATH`, `--model MODEL`, `--locale en|it`, `--mock-llm FIXTURES_PATH` (or set `ALEPH_LLM_FIXTURES=path`). `ALEPH_RETRIEVER=keyword|fts|embedding` selects the retriever backend (embeddings require `pip install sentence-transformers`).
+Global flags: `--db PATH`, `--model MODEL`, `--locale en|it`, `--mock-llm FIXTURES_PATH` (or set `ALEPH_LLM_FIXTURES=path`). `ALEPH_RETRIEVER=keyword|fts|embedding` selects the retriever backend (embeddings require `pip install 'citefall[embeddings]'`).
 
 ## But isn't this just…?
 
-The three most common objections, one sentence each. Full treatment in [docs/FAQ.md](docs/FAQ.md).
+The three most common objections, one sentence each. Full treatment in [docs/FAQ.md](https://github.com/LucaBon/aleph/blob/HEAD/docs/FAQ.md).
 
 - **"…just RAG with extra steps?"** → RAG re-derives per query; Aleph has a persistent, inspectable, deletable claim graph. The difference shows up the moment a source turns out to be wrong (see: deletion-propagation row in the [smoke test](#smoke-test)).
 - **"…just a database?"** → Aleph IS a database with one invariant enforced at the write boundary: every claim's span must be a verbatim substring of its source. Strip that invariant and you have a database. Keep it and you have provenance-by-construction.
@@ -366,15 +367,15 @@ Four more objections (claim extraction itself hallucinates, keyword retrieval wo
 
 ## Distribution plan
 
-- **Individuals** — `pip install git+https://github.com/LucaBon/aleph`, drop the skill folder in your agent's skills directory, point at a folder of notes. Under five minutes.
+- **Individuals** — `pip install citefall`, drop the skill folder in your agent's skills directory, point at a folder of notes. Under five minutes.
 - **Small teams** — check `aleph.db` into git-lfs, or share via rsync. Because claims carry provenance and views are ephemeral, merge conflicts reduce to last-write-wins on claims; views regenerate.
 - **Enterprise** — port `Store` to Postgres, put the CLI behind an API, integrate with existing auth. The claim model is the contribution; the storage substrate is interchangeable.
 - **Offline / private** — agent mode with a local model (Claude Code with a local backend, or any OSS agent). Nothing in the core depends on the network.
 
 ## Known limitations of this MVP
 
-- **Retrieval** defaults to FTS5 (BM25) with a LIKE fallback. An `EmbeddingRetriever` is available (`pip install sentence-transformers`) with per-claim vector caching in the `claim_embeddings` table; select it via `ALEPH_RETRIEVER=embedding` or by passing `retriever=` to `query()`. New backends only need the single-method `Retriever` protocol.
-- **Subject normalization** ships English (default) and Italian (`--locale it`). Additional locales slot in by implementing the `Normalizer` protocol in [`src/citefall/normalization.py`](src/citefall/normalization.py) and registering them in `NORMALIZERS`. Switching the locale of an existing store is a deliberate migration (existing aliases were normalized under the old rules).
+- **Retrieval** defaults to FTS5 (BM25) with a LIKE fallback. An `EmbeddingRetriever` is available (`pip install 'citefall[embeddings]'`) with per-claim vector caching in the `claim_embeddings` table; select it via `ALEPH_RETRIEVER=embedding` or by passing `retriever=` to `query()`. New backends only need the single-method `Retriever` protocol.
+- **Subject normalization** ships English (default) and Italian (`--locale it`). Additional locales slot in by implementing the `Normalizer` protocol in [`src/citefall/normalization.py`](https://github.com/LucaBon/aleph/blob/HEAD/src/citefall/normalization.py) and registering them in `NORMALIZERS`. Switching the locale of an existing store is a deliberate migration (existing aliases were normalized under the old rules).
 - **Aliases are not undoable** by a single command; to reverse an alias, re-alias manually or edit the `subject_aliases` table. This is a design choice: aliasing is a commitment.
 - **Entity resolution is lexical** by default. For cases normalization can't catch, aliases are the tool. A fuller embedding-based entity resolution sits on top of `EmbeddingRetriever`.
 - **Concepts cannot cite concepts** (v1). Supports must be claims; concept-of-concept requires a schema extension.
@@ -389,4 +390,4 @@ Borges's story: a single point containing all points. A knowledge base is the in
 
 ## License
 
-[MIT](LICENSE). It covers the code and documentation, not the texts in `corpus/`: those are test sources written by third parties, and their rights stay with their owners. Commentary is listed in `corpus/manifest.json` by link only.
+[MIT](https://github.com/LucaBon/aleph/blob/HEAD/LICENSE). It covers the code and documentation, not the texts in `corpus/`: those are test sources written by third parties, and their rights stay with their owners. Commentary is listed in `corpus/manifest.json` by link only.
