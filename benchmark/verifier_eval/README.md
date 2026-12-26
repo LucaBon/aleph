@@ -6,11 +6,21 @@ Measures how often a citation verifier accepts a sentence its span doesn't suppo
 
 `pairs.jsonl` holds 49 pairs drawn from `benchmark/corpus/`. Every label is `"labeler": "draft:claude"`: Claude wrote the sentences and proposed the labels. The same author wrote the fidelity checker, so this set is biased toward errors that checker catches. It is a harness fixture and a starting point for labelers. It is **not** the eval set. Reports on it carry `"labels_status": "draft"`, and no rate computed from it should be quoted.
 
+`candidates_it.jsonl` adds 155 Italian pairs on `corpus/`, also written and draft-labeled by Claude, for a total of 204. They were written to include supported paraphrases and subtle changes of scope, qualifier and certainty, but the authorship bias above applies to them too.
+
 To get the Phase 2 exit numbers:
 
-1. Grow the set to 200–300 pairs. Include sentences written by people other than the checker's author, and sentences from real `aleph ask` output on `corpus/`.
-2. Have a person label each pair and set `labeler` to `human:<id>`. Pairs with two labelers should agree, or be dropped.
-3. Run the baseline and the layered verifier (below) and publish both reports.
+1. Have a person judge the 204 pairs without seeing the draft labels or error types, in shuffled order. "Doubtful" is allowed, and drops the pair. A second labeler is strongly advised: pairs on which the two disagree are dropped, and Cohen's kappa is reported.
+2. Turn the judgements into a pair file. Draft labels are never used as judgements:
+
+   ```bash
+   python benchmark/verifier_eval/apply_labels.py \
+       --pairs benchmark/verifier_eval/pairs.jsonl benchmark/verifier_eval/candidates_it.jsonl \
+       --labels luca=labels_luca.json --out benchmark/verifier_eval/human_pairs.jsonl
+   ```
+
+3. Run the baseline and the layered verifier (below) on that file and publish both reports, with the number of labelers and of dropped pairs.
+4. Later, add sentences from real `aleph ask` output and from other authors. Until then, state with the rates that the sentences are synthetic.
 
 ## Pair format
 
