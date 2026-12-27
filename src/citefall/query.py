@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
+from .citations import CITE_RE, parse_citations as _parse_citations
 from .db import Store, _statuses_sql, view_cache_key
 from .errors import InactiveCitation, UncitableConcept
 from .llm import LLM
@@ -228,13 +229,6 @@ class QueryResult:
     counter_evidence: list[dict] = field(default_factory=list)
 
 
-# ---------------------------------------------------------------------------
-# Citation regex — now handles both [claim:ID] and [concept:ID]
-# ---------------------------------------------------------------------------
-
-CITE_RE = re.compile(r"\[(claim|concept):([0-9,\s]+)\]")
-
-
 def _extract_keywords(query: str) -> list[str]:
     stop = {
         "the", "and", "for", "with", "what", "when", "where", "how", "why",
@@ -371,21 +365,6 @@ def _split_sentences(text: str) -> list[str]:
         else:
             out.append(part)
     return out
-
-
-def _parse_citations(sentence: str) -> list[tuple[str, int]]:
-    """Parse [claim:ID] and [concept:ID] tokens from a sentence.
-
-    Returns list of (kind, id) pairs where kind is 'claim' or 'concept'.
-    """
-    refs: list[tuple[str, int]] = []
-    for match in CITE_RE.finditer(sentence):
-        kind = match.group(1)
-        for part in match.group(2).split(","):
-            part = part.strip()
-            if part.isdigit():
-                refs.append((kind, int(part)))
-    return refs
 
 
 def _parse_claim_ids(sentence: str) -> list[int]:
@@ -736,13 +715,25 @@ def _compute_cache_hash(question: str, context: Optional[dict]) -> str:
 def _get_cached_view(store: Store, query_hash: str):
     """Look up a view ``ask`` itself wrote, by precomputed hash. Agent-written
     views (``view-cache``) share the key but never went through the LLM
-    verifier, so ``ask`` regenerates instead of serving one as its own."""
+    verifier, so ``ask`` regenerates instead of serving one as its own. So it
+    does for views earlier versions cached with a failed verifier call, or
+    with citations they didn't read (see :func:`_views_unindexed_refs`)."""
     row = store.conn.execute(
         "SELECT * FROM view_cache WHERE query_hash = ?", (query_hash,)
     ).fetchone()
     if row is None or json.loads(row["verification"] or "{}").get("method") != "ask":
         return None
+    if _views_unindexed_refs(row) or _ERROR_FLAG in row["response"]:
+        return None
     return row
+
+
+def _views_unindexed_refs(row) -> set[tuple[str, int]]:
+    """Refs a cached view cites that its index misses. Nothing would drop the
+    view when they go, and nothing checked the sentences citing them."""
+    indexed = {("claim", i) for i in json.loads(row["claim_ids"] or "[]")}
+    indexed |= {("concept", i) for i in json.loads(row["concept_ids"] or "[]")}
+    return set(_parse_citations(row["response"].split(_FLAGS_FOOTER)[0])) - indexed
 
 
 def _cache_view(
@@ -1065,8 +1056,13 @@ def query(
         i for k, i in cited if k == "concept" and store.get_concept(i) is not None)
 
     # 8. cache (refreshed even under use_cache=False; only a non-default
-    # view stays out of it)
-    if default_view:
+    # view stays out of it, and one whose verifier failed: caching it would
+    # turn a transient API error into a permanent flag)
+    verifier_failed = any(v == "ERROR" for c in citations for v, _ in c.per_ref.values())
+    if default_view and verifier_failed:
+        log("view_not_cached", level="warning", code="verifier_error",
+            message="a verifier call failed; the next ask will retry")
+    elif default_view:
         _cache_view(
             store, cache_hash, question, annotated,
             [i for k, i in cited if k == "claim"],
@@ -1206,6 +1202,7 @@ def _aggregate_verdict(verdicts) -> str:
 
 
 _FLAGS_FOOTER = "\n\n---\n**Verifier flags:**"
+_ERROR_FLAG = "\n- [ERROR] `["  # how _annotate_answer lists a failed verifier call
 
 
 def _annotate_answer(answer: str, citations: list[Citation]) -> str:

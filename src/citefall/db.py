@@ -20,7 +20,7 @@ from typing import Callable, Iterator, Optional
 
 from .errors import (
     DuplicateContent, InactiveCitation, InvalidSpan, SchemaVersionError,
-    SourceNotFound, UncitableConcept,
+    SourceNotFound, SourceRetracted, SupersedeRefused, UncitableConcept,
 )
 from .fidelity import _context_window_v2
 from .log import log
@@ -230,6 +230,16 @@ CREATE TABLE IF NOT EXISTS claim_predicate_senses (
 
 CREATE INDEX IF NOT EXISTS idx_cps_sense
     ON claim_predicate_senses(sense_id);
+
+-- Chunks `ingest` still has to extract. Written with the source, deleted one
+-- by one as they succeed, so a failed or interrupted ingest can be resumed.
+CREATE TABLE IF NOT EXISTS ingest_pending (
+    source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    chunk_start INTEGER NOT NULL,
+    chunk_end INTEGER NOT NULL,
+    scope_claims TEXT,   -- JSON [[claim_id, kind], ...]; NULL: pre-pass not done
+    PRIMARY KEY (source_id, chunk_start)
+);
 """
 
 
@@ -791,6 +801,11 @@ def check_invariants(cx: sqlite3.Connection) -> list[dict]:
     source.
     """
     violations: list[dict] = _invalid_spans(cx)
+    for sid in sorted(_retracted_source_ids(cx)):
+        for r in cx.execute("SELECT id FROM claims WHERE source_id = ? AND status = 'active'",
+                            (sid,)):
+            violations.append({"kind": "active_claim_in_retracted_source",
+                               "claim_id": r["id"], "source_id": sid})
     claim_status = {
         r["id"]: r["status"] for r in cx.execute("SELECT id, status FROM claims")
     }
@@ -1003,8 +1018,11 @@ class Store:
 
     # ---------- sources ----------
 
-    def add_source(self, path: str, content: str) -> Optional[int]:
-        """Insert a source. Returns source_id, or None if already ingested (by hash)."""
+    def add_source(self, path: str, content: str,
+                   pending_chunks: list[tuple[int, int]] = ()) -> Optional[int]:
+        """Insert a source. Returns source_id, or None if already ingested (by hash).
+        ``pending_chunks`` are the (start, end) offsets ``ingest`` has yet to
+        extract, stored in the same transaction."""
         sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
         with self.tx() as cx:
             existing = cx.execute("SELECT id FROM sources WHERE sha256 = ?", (sha,)).fetchone()
@@ -1014,7 +1032,34 @@ class Store:
                 "INSERT INTO sources (path, sha256, content, ingested_at) VALUES (?, ?, ?, ?)",
                 (path, sha, content, time.time()),
             )
-            return cur.lastrowid
+            source_id = cur.lastrowid
+            cx.executemany(
+                "INSERT INTO ingest_pending (source_id, chunk_start, chunk_end) VALUES (?, ?, ?)",
+                [(source_id, start, end) for start, end in pending_chunks],
+            )
+            return source_id
+
+    def find_source(self, content: str) -> Optional[sqlite3.Row]:
+        """The source holding exactly this content, if any."""
+        sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        return self.conn.execute("SELECT * FROM sources WHERE sha256 = ?", (sha,)).fetchone()
+
+    def pending_chunks(self, source_id: int) -> list[sqlite3.Row]:
+        """Chunks of the source ``ingest`` has not extracted yet."""
+        return self.conn.execute(
+            "SELECT * FROM ingest_pending WHERE source_id = ? ORDER BY chunk_start",
+            (source_id,)).fetchall()
+
+    def finish_chunk(self, source_id: int, chunk_start: int) -> None:
+        with self.tx() as cx:
+            cx.execute("DELETE FROM ingest_pending WHERE source_id = ? AND chunk_start = ?",
+                       (source_id, chunk_start))
+
+    def set_pending_scope(self, source_id: int, scope_claims: list[tuple[int, str]]) -> None:
+        """Remember the conditions pre-pass result for the chunks still pending."""
+        with self.tx() as cx:
+            cx.execute("UPDATE ingest_pending SET scope_claims = ? WHERE source_id = ?",
+                       (json.dumps(scope_claims), source_id))
 
     def get_source(self, source_id: int) -> Optional[sqlite3.Row]:
         return self.conn.execute("SELECT * FROM sources WHERE id = ?", (source_id,)).fetchone()
@@ -1326,7 +1371,8 @@ class Store:
         same transaction. Fidelity issues never refuse the write.
 
         The span must select non-blank text of the source: raises
-        :class:`SourceNotFound` or :class:`InvalidSpan` otherwise.
+        :class:`SourceNotFound` or :class:`InvalidSpan` otherwise. A retracted
+        source is refused with :class:`SourceRetracted`.
 
         Cached views stay: a new claim takes no support away from them. They
         may no longer be complete, so ``ingest`` and ``claim-add``, which feed
@@ -1341,6 +1387,8 @@ class Store:
         src = self.get_source(source_id)
         if src is None:
             raise SourceNotFound(source_id)
+        if self.is_source_retracted(source_id):
+            raise SourceRetracted(source_id)
         content = src["content"]
         if not (0 <= span_start < span_end <= len(content)
                 and content[span_start:span_end].strip()):
@@ -1650,7 +1698,24 @@ class Store:
         ).fetchall()
 
     def supersede_claim(self, old_id: int, new_id: int) -> None:
+        """Replace ``old_id`` by ``new_id``, which must be active: otherwise
+        the cascade would revive ``old_id`` at once. A retracted claim can't
+        be superseded either, or losing its successor would revive it. Raises
+        :class:`SupersedeRefused`."""
         with self.tx() as cx:
+            status = {i: r["status"] for i in (old_id, new_id) if (r := self.get_claim(i))}
+            for i in (old_id, new_id):
+                if i not in status:
+                    raise SupersedeRefused("claim_not_found", i, f"no claim with id {i}")
+            if old_id == new_id:
+                raise SupersedeRefused("supersede_self", old_id,
+                                       f"claim {old_id} can't supersede itself")
+            if status[new_id] != "active":
+                raise SupersedeRefused("successor_inactive", new_id,
+                                       f"claim {new_id} is {status[new_id]}, not active")
+            if status[old_id] == "retracted":
+                raise SupersedeRefused("superseded_claim_retracted", old_id,
+                                       f"claim {old_id} is retracted already")
             cx.execute(
                 "UPDATE claims SET status = 'superseded', superseded_by = ? WHERE id = ?",
                 (new_id, old_id),
@@ -1923,14 +1988,33 @@ class Store:
         self, claim_id: int, condition_claim_id: int,
         kind: str, explicit: bool, confidence: float,
     ) -> None:
-        """Upsert a claim_conditions row."""
+        """Upsert a claim_conditions row. A changed link drops the views citing
+        the claim: they state it without (or with the old) condition."""
+        new = (kind, 1 if explicit else 0, confidence)
         with self.tx() as cx:
+            old = cx.execute(
+                "SELECT kind, explicit, confidence FROM claim_conditions "
+                "WHERE claim_id = ? AND condition_claim_id = ?",
+                (claim_id, condition_claim_id)).fetchone()
+            if old is not None and tuple(old) == new:
+                return
             cx.execute(
                 "INSERT OR REPLACE INTO claim_conditions "
                 "(claim_id, condition_claim_id, kind, explicit, confidence) "
                 "VALUES (?, ?, ?, ?, ?)",
-                (claim_id, condition_claim_id, kind, 1 if explicit else 0, confidence),
+                (claim_id, condition_claim_id, *new),
             )
+            _invalidate_cache_for_claims(cx, [claim_id], cause="condition_add")
+
+    def remove_claim_condition(self, claim_id: int, condition_claim_id: int) -> bool:
+        """Delete a link and drop the views citing the claim. True if it existed."""
+        with self.tx() as cx:
+            removed = cx.execute(
+                "DELETE FROM claim_conditions WHERE claim_id = ? AND condition_claim_id = ?",
+                (claim_id, condition_claim_id)).rowcount > 0
+            if removed:
+                _invalidate_cache_for_claims(cx, [claim_id], cause="condition_remove")
+            return removed
 
     def get_claim_conditions(self, claim_id: int) -> list[sqlite3.Row]:
         """Return the conditions of a claim, joined with the condition claim."""
@@ -1970,17 +2054,23 @@ class Store:
         self, source_id: int, domain: str, metadata: dict,
     ) -> None:
         """Upsert. Validates domain is one of the known values; stores metadata
-        as json.dumps(metadata)."""
+        as json.dumps(metadata). A change drops the views citing the source's
+        claims: context filters and scopes are read from it."""
         if domain not in self._VALID_DOMAINS:
             raise ValueError(
                 f"Unknown domain {domain!r}; expected one of {sorted(self._VALID_DOMAINS)}"
             )
+        changed = self.get_source_metadata(source_id) != {"domain": domain, "metadata": metadata}
         with self.tx() as cx:
             cx.execute(
                 "INSERT OR REPLACE INTO source_metadata "
                 "(source_id, domain, metadata, updated_at) VALUES (?, ?, ?, ?)",
                 (source_id, domain, json.dumps(metadata), time.time()),
             )
+            if changed:
+                ids = [r["id"] for r in cx.execute(
+                    "SELECT id FROM claims WHERE source_id = ?", (source_id,))]
+                _invalidate_cache_for_claims(cx, ids, cause="source_metadata")
 
     def get_source_metadata(self, source_id: int) -> Optional[dict]:
         """Return {'domain': str, 'metadata': dict} or None."""
@@ -1990,6 +2080,12 @@ class Store:
         if not row:
             return None
         return {"domain": row["domain"], "metadata": json.loads(row["metadata"])}
+
+    def is_source_retracted(self, source_id: int) -> bool:
+        from .authority import is_retracted
+
+        meta = self.get_source_metadata(source_id)
+        return meta is not None and is_retracted(meta)
 
     def list_sources_by_domain(self, domain: str) -> list[sqlite3.Row]:
         return self.conn.execute(

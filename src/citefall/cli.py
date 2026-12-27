@@ -62,13 +62,17 @@ def cmd_ingest(args) -> int:
     results = ingest_paths(store, llm, paths, verbose=args.verbose,
                            extract_conditions=getattr(args, 'extract_conditions', False))
     for r in results:
-        if r["status"] == "ingested":
+        if r["status"] != "skipped":
             print(f"  + {r['path']}  ({r['claims_added']} claims, "
                   f"{r['claims_dropped_ungrounded']} dropped, "
                   f"{r['claims_flagged_fidelity']} flagged for review)")
+            if r["chunks_failed"]:
+                print(f"    {r['status'].upper()}: {r['chunks_failed']} of {r['chunks']} chunks "
+                      f"not extracted; run ingest on this file again to retry them")
+                print(f"    first error: {r['errors'][0]}")
         else:
             print(f"  . {r['path']}  [{r['status']}: {r.get('reason', '')}]")
-    ingested = [r for r in results if r["status"] == "ingested"]
+    ingested = [r for r in results if r["status"] != "skipped"]
     if ingested:
         tokens = sum(r["source_tokens_estimate"] for r in ingested)
         costs = [r["cost_usd"] for r in ingested]
@@ -86,7 +90,7 @@ def cmd_ingest(args) -> int:
                   f"source tokens estimated as chars/4)")
     print()
     print(_fmt_stats(store.stats()))
-    return 0
+    return 1 if any(r.get("chunks_failed") for r in results) else 0
 
 
 def _verifier(args, llm):

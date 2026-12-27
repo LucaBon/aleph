@@ -27,6 +27,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional, Protocol
 
+from .citations import CITE_RE
 from .fidelity import check_fidelity
 from .log import log
 
@@ -44,7 +45,7 @@ def _rejects(issue: dict) -> bool:
         return issue.get("direction") == "added"
     return issue["kind"] in {"number", "date", "unit"}
 
-_CITATION = re.compile(r"\s*\[(?:claim|concept):[0-9,\s]+\]")
+_CITATION = re.compile(rf"\s*{CITE_RE.pattern}")
 
 
 @dataclass

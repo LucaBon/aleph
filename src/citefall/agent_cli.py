@@ -16,7 +16,8 @@ from typing import Optional
 
 from .db import Store
 from .errors import (
-    DuplicateContent, InactiveCitation, RetractionRefused, UncitableConcept,
+    DuplicateContent, InactiveCitation, RetractionRefused, SourceRetracted,
+    SupersedeRefused, UncitableConcept,
 )
 
 
@@ -285,16 +286,21 @@ def cmd_claim_add(args, store: Store) -> int:
         )
         return 1
     start, end = idx, idx + len(span)
-    claim_id = store.add_claim(
-        source_id=args.source_id,
-        subject=args.subject,
-        predicate=args.predicate,
-        object_=args.object,
-        span_start=start,
-        span_end=end,
-        confidence=args.confidence,
-        proposition=getattr(args, "proposition", None),
-    )
+    try:
+        claim_id = store.add_claim(
+            source_id=args.source_id,
+            subject=args.subject,
+            predicate=args.predicate,
+            object_=args.object,
+            span_start=start,
+            span_end=end,
+            confidence=args.confidence,
+            proposition=getattr(args, "proposition", None),
+        )
+    except SourceRetracted as e:
+        _err(e.code, str(e), source_id=args.source_id,
+             next_step="source-unretract, if the retraction was wrong")
+        return 1
     # WS-D: optional --conditions flag (legacy colon form or JSON, same parser as --support)
     conditions_arg = getattr(args, "conditions", None)
     if conditions_arg:
@@ -582,7 +588,11 @@ def cmd_claim_supersede(args, store: Store) -> int:
         _err("claim_not_found", f"no claim with id {args.new_id}",
              claim_id=args.new_id)
         return 1
-    store.supersede_claim(args.old_id, args.new_id)
+    try:
+        store.supersede_claim(args.old_id, args.new_id)
+    except SupersedeRefused as e:
+        _err(e.code, str(e), claim_id=e.claim_id)
+        return 1
     _ok({"superseded": args.old_id, "by": args.new_id})
     return 0
 
@@ -876,6 +886,14 @@ def cmd_contradiction_resolve(args, store: Store) -> int:
             keep=args.keep, drop=args.drop,
         )
         return 1
+    # Supersede first: it can be refused, and its cascade reopens a
+    # contradiction already disposed as e.g. `dispute`.
+    if args.drop is not None:
+        try:
+            store.supersede_claim(args.drop, args.keep)
+        except SupersedeRefused as e:
+            _err(e.code, str(e), claim_id=e.claim_id)
+            return 1
     with store.tx() as cx:
         cx.execute(
             "UPDATE contradictions SET status = 'resolved', resolved_to = ? WHERE id = ?",
@@ -883,8 +901,6 @@ def cmd_contradiction_resolve(args, store: Store) -> int:
         )
         from .db import _invalidate_cache_for_contradiction_tx
         _invalidate_cache_for_contradiction_tx(cx, args.contradiction_id, cause="resolve")
-    if args.drop is not None:
-        store.supersede_claim(args.drop, args.keep)
     _ok({"resolved": args.contradiction_id, "kept": args.keep, "superseded": args.drop})
     return 0
 
@@ -1624,10 +1640,15 @@ def cmd_source_authority_set(args, store: Store) -> int:
              errors=[{"field": e.field, "reason": e.reason} for e in errors])
         return 1
 
+    before = store.get_source_metadata(args.source_id)
     result = authority.set_metadata(store, args.source_id, args.domain, metadata)
     if "error" in result:
         _err(result["error"], result["message"], source_id=args.source_id)
         return 1
+    # The store drops views citing this source. Others may now be incomplete:
+    # a context that excluded the source can include it.
+    if store.get_source_metadata(args.source_id) != before:
+        store.clear_cache()
     _ok(result)
     return 0
 

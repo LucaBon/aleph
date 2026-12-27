@@ -143,12 +143,7 @@ def unlink_condition(
     store: Store, claim_id: int, condition_claim_id: int,
 ) -> bool:
     """Remove a link. Returns True if a row was deleted."""
-    with store.tx() as cx:
-        cur = cx.execute(
-            "DELETE FROM claim_conditions WHERE claim_id = ? AND condition_claim_id = ?",
-            (claim_id, condition_claim_id),
-        )
-        return cur.rowcount > 0
+    return store.remove_claim_condition(claim_id, condition_claim_id)
 
 
 def conditions_for_claim(store: Store, claim_id: int) -> list[dict]:
