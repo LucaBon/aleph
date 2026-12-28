@@ -18,6 +18,7 @@ from typing import Optional
 from .citations import CITE_RE, parse_citations as _parse_citations
 from .db import Store, _statuses_sql, view_cache_key
 from .errors import InactiveCitation, UncitableConcept
+from .keywords import extract_keywords as _extract_keywords, is_searchable, match_sql
 from .llm import LLM
 from .log import log
 from .retrieval import Retriever, default_retriever
@@ -229,17 +230,6 @@ class QueryResult:
     counter_evidence: list[dict] = field(default_factory=list)
 
 
-def _extract_keywords(query: str) -> list[str]:
-    stop = {
-        "the", "and", "for", "with", "what", "when", "where", "how", "why",
-        "are", "is", "was", "were", "does", "do", "did", "a", "an", "of",
-        "in", "on", "to", "from", "that", "this", "those", "these", "about",
-        "between", "compare", "relate", "relates", "tell", "me",
-    }
-    words = re.findall(r"[a-zA-Z0-9][a-zA-Z0-9\-]+", query.lower())
-    return [w for w in words if w not in stop and len(w) > 2]
-
-
 # ---------------------------------------------------------------------------
 # Formatting helpers
 # ---------------------------------------------------------------------------
@@ -381,7 +371,7 @@ def _retrieve_concepts(store: Store, keywords: list[str], limit: int = 10) -> li
     status='active', ordered by confidence then last_validated_at."""
     if not keywords:
         return []
-    kws = [k.lower() for k in keywords if len(k) > 2]
+    kws = [k.lower() for k in keywords if is_searchable(k)]
     if not kws:
         return []
 
@@ -389,10 +379,9 @@ def _retrieve_concepts(store: Store, keywords: list[str], limit: int = 10) -> li
     like_clauses = []
     params = []
     for k in kws:
-        like_clauses.append(
-            "(LOWER(subject) LIKE ? OR LOWER(statement) LIKE ?)"
-        )
-        params.extend([f"%{k}%", f"%{k}%"])
+        clause, param = match_sql("LOWER(subject || ' ' || statement)", k)
+        like_clauses.append(clause)
+        params.append(param)
 
     where = " OR ".join(like_clauses)
     sql = (

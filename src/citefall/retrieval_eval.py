@@ -86,7 +86,7 @@ def resolve_relevant(store: Store, spec: dict) -> set[int]:
 
 
 def evaluate(store: Store, queries: list[dict], retriever, k: int = 10) -> dict:
-    from .query import _extract_keywords
+    from .keywords import extract_keywords
 
     per_query, unresolved = {}, []
     for q in queries:
@@ -98,7 +98,7 @@ def evaluate(store: Store, queries: list[dict], retriever, k: int = 10) -> dict:
             relevant |= ids
         if not relevant:
             continue
-        top = [r["id"] for r in retriever.search(_extract_keywords(q["query"]), limit=k)]
+        top = [r["id"] for r in retriever.search(extract_keywords(q["query"]), limit=k)]
         found = relevant & set(top)
         per_query[q["id"]] = {"recall": len(found) / len(relevant),
                               "relevant": sorted(relevant), "retrieved": top}

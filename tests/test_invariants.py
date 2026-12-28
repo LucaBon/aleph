@@ -193,13 +193,12 @@ class CascadeMachine(RuleBasedStateMachine):
                                   min_size=2, max_size=2, unique=True))
         self.store.add_contradiction(a, b)
 
-    @precondition(lambda self: self._ids(
-        "SELECT id FROM contradictions WHERE status = 'open'"))
+    @precondition(lambda self: self._ids("SELECT id FROM contradictions"))
     @rule(data=st.data(), disposition=st.sampled_from(
         ["supersede", "retracted", "replicate", "coexist", "dispute", "gap"]))
     def dispose_contradiction(self, data, disposition):
-        ct_id = data.draw(st.sampled_from(self._ids(
-            "SELECT id FROM contradictions WHERE status = 'open'")))
+        # disposed ones too: a decision can be changed
+        ct_id = data.draw(st.sampled_from(self._ids("SELECT id FROM contradictions")))
         row = self.store.conn.execute(
             "SELECT claim_a_id, claim_b_id FROM contradictions WHERE id = ?", (ct_id,)
         ).fetchone()

@@ -464,6 +464,10 @@ def dispose(
         raise ValueError("drop_not_in_contradiction")
     if keep is not None and keep == drop:
         raise ValueError("keep_and_drop_must_differ")
+    # Dropping the claim makes the concept stale, so it can't justify the drop.
+    if rationale_concept_id is not None and drop is not None and drop in {
+            s["claim_id"] for s in store.get_concept_supports(rationale_concept_id)}:
+        raise ValueError("rationale_concept_rests_on_dropped_claim")
     if disposition == "retracted" and drop is not None and keep is None:
         keep = pair[0] if drop == pair[1] else pair[1]
     exempt = {drop} if disposition == "retracted" else set()

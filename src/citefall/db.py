@@ -23,6 +23,7 @@ from .errors import (
     SourceNotFound, SourceRetracted, SupersedeRefused, UncitableConcept,
 )
 from .fidelity import _context_window_v2
+from .keywords import is_searchable, match_sql
 from .log import log
 from .normalization import Normalizer, get_normalizer
 
@@ -373,6 +374,19 @@ def _migrate_v2_proposition_context_review(conn: sqlite3.Connection) -> None:
             conn.execute(stmt)
 
 
+def _migrate_v3_drop_outdated_rules(conn: sqlite3.Connection) -> None:
+    """Re-disposing a contradiction without a rule used to leave the previous
+    decision's rule in place. A rule is written after the disposition it
+    belongs to, so one that is older belongs to an earlier decision. Reopened
+    contradictions keep theirs: it is the record of what was reopened.
+    """
+    conn.execute(
+        "DELETE FROM contradiction_rules WHERE EXISTS ("
+        "SELECT 1 FROM contradictions ct WHERE ct.id = contradiction_id "
+        "AND ct.disposition != 'unresolved' AND decided_at < ct.disposition_at)"
+    )
+
+
 # Numbered schema migrations. SCHEMA + _run_alters define version 1; each
 # later change that alters what existing rows *mean* (not just a new nullable
 # column) gets an entry here: (version, description, fn(conn)). Entries run in
@@ -381,6 +395,7 @@ def _migrate_v2_proposition_context_review(conn: sqlite3.Connection) -> None:
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (2, "claim proposition + context window; review queue",
      _migrate_v2_proposition_context_review),
+    (3, "drop rules left by an earlier disposition", _migrate_v3_drop_outdated_rules),
 ]
 
 SCHEMA_VERSION = max((v for v, _, _ in MIGRATIONS), default=1)
@@ -966,8 +981,25 @@ class Store:
         return self._locale
 
     def normalize_subject(self, s: str) -> str:
-        """Dispatch to the store's configured normalizer."""
-        return self._normalizer.normalize(s)
+        """Dispatch to the store's configured normalizer.
+
+        Italian subjects used to lose their apostrophes ("l'omicidio" was
+        stored as "lomicidio"). A store that already uses such a form keeps
+        it, so its claims still share one subject; ``alias-add lomicidio
+        omicidio`` moves them to the new one."""
+        new = self._normalizer.normalize(s)
+        older = getattr(self._normalizer, "normalize_without_elision", None)
+        if older is None:
+            return new
+        old = older(s)
+        if old != new and self.conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM claims WHERE subject = :k OR predicate = :k) "
+            "OR EXISTS(SELECT 1 FROM subject_aliases WHERE alias_from = :k) "
+            "OR EXISTS(SELECT 1 FROM predicate_aliases WHERE alias_from = :k) "
+            "OR EXISTS(SELECT 1 FROM predicate_senses WHERE canonical = :k)", {"k": old},
+        ).fetchone()[0]:
+            return old
+        return new
 
     def get_config(self, key: str) -> Optional[str]:
         """Return the stored value for ``key`` or ``None`` if unset."""
@@ -1623,15 +1655,13 @@ class Store:
         if expand_aliases:
             from . import predicates
             keywords = predicates.expand_keywords(self, keywords, domain=domain)
-        kws = [k.lower() for k in keywords if len(k) > 2]
+        kws = [k.lower() for k in keywords if is_searchable(k)]
         if not kws:
             return []
         # build a CASE expression that counts matches
-        match_exprs = " + ".join(
-            ["(CASE WHEN (c.subject||' '||c.predicate||' '||c.object) LIKE ? "
-             "THEN 1 ELSE 0 END)" for _ in kws]
-        )
-        params = [f"%{k}%" for k in kws]
+        matches = [match_sql("(c.subject||' '||c.predicate||' '||c.object)", k) for k in kws]
+        match_exprs = " + ".join(f"(CASE WHEN {cond} THEN 1 ELSE 0 END)" for cond, _ in matches)
+        params = [param for _, param in matches]
         sql = f"""
             SELECT c.*,
                    ({match_exprs}) AS hits,
@@ -1666,8 +1696,10 @@ class Store:
         if expand_aliases:
             from . import predicates
             keywords = predicates.expand_keywords(self, keywords, domain=domain)
-        cleaned = [re.sub(r"[^\w-]", "", k.lower()) for k in keywords]
-        cleaned = [k for k in cleaned if len(k) > 2]
+        # Punctuation separates words, as in the index: "dell'ente" becomes
+        # the phrase "dell ente".
+        cleaned = [re.sub(r"[^\w-]+", " ", k.lower()).strip() for k in keywords]
+        cleaned = [k for k in cleaned if is_searchable(k)]
         if not cleaned:
             return []
         # double-quote each term to avoid FTS5 interpreting punctuation/syntax
@@ -2119,8 +2151,10 @@ class Store:
         keep: Optional[int] = None,
         confidence_deltas: Optional[tuple[float, float]] = None,
     ) -> None:
-        """Set the disposition, write contradiction_rules if rule is provided,
-        update status appropriately.
+        """Set the disposition, replace the contradiction_rules row, update
+        status appropriately. Without a ``rule`` the previous one is deleted:
+        it justified another decision, and its rationale concept going stale
+        would reopen this one.
 
         ``keep`` records the claim a keep/drop resolution kept (stored as
         ``resolved_to``); ``confidence_deltas`` records the exact replicate
@@ -2138,9 +2172,11 @@ class Store:
                  keep, da, db_, contradiction_id),
             )
             _invalidate_cache_for_contradiction_tx(cx, contradiction_id, cause="disposition")
+            cx.execute("DELETE FROM contradiction_rules WHERE contradiction_id = ?",
+                       (contradiction_id,))
             if rule is not None:
                 cx.execute(
-                    "INSERT OR REPLACE INTO contradiction_rules "
+                    "INSERT INTO contradiction_rules "
                     "(contradiction_id, rule, applies_when, rationale_concept_id, decided_at) "
                     "VALUES (?, ?, ?, ?, ?)",
                     (contradiction_id, rule,

@@ -150,6 +150,7 @@ Left side of the pipeline is permanent and deterministic; right side is ephemera
   - `disposition`: `supersede | coexist | distinguish | reconcile | replicate | dispute | retracted | gap | unresolved` — the explicit vocabulary for resolution. Rules:
     - `coexist | distinguish | reconcile` require a `rule` string (and optionally `applies_when` JSON predicate and a `rationale_concept_id` pointing to an `active` or `attested` concept).
     - `supersede | retracted` require `keep`/`drop` claim IDs.
+    - Re-disposing replaces the whole `contradiction_rules` row (deletes it when the new disposition has no rule); a reopen keeps it as the record of what was reopened.
     - `replicate` bumps both claims' confidence by +0.05 (capped at 1.0).
   - `candidate_disposition` + `overlap_score` are written by the detector and preserved as the LLM's recommendation separate from the human/agent decision.
   - `cross_subject` + `relation_kind` + `justification` (P1.6) carry the same-subject-check escape valve. Set by `contradiction-add --cross-subject --relation-kind X --justification Y` where `X ∈ {regime-supersedes, rule-limits-rule, doctrinal-cross-ref}`. Cross-subject rows are surfaced distinctly in `contradiction-list` (via `--cross-subject-filter`) and in `contradiction-get`.
@@ -176,7 +177,7 @@ Concepts have a looser analog: the validator prompt requires every factual eleme
 The pipeline is always `SYNTHESIZE_V2` — v1 prompts are kept in the file for reference only.
 
 1. **Cache check** — hash is `sha256(question.lower().strip() || json(context, sort_keys=True))`. Hit returns immediately, including both `claim_ids` and `concept_ids`.
-2. **Retrieve claims** — `Retriever.search(keywords, limit)` from [retrieval.py](src/citefall/retrieval.py). `HybridRetriever` fuses retrievers by RRF (`ALEPH_RETRIEVER=hybrid` = lexical + embeddings). Defaults to `FTSRetriever` (SQLite FTS5 + BM25) when the store has `claims_fts` available, else `KeywordRetriever` (LIKE-based scoring). Plug in a different backend by passing an explicit `retriever=` — the rest of the pipeline is agnostic.
+2. **Retrieve claims** — keywords come from [keywords.py](src/citefall/keywords.py) (`extract_keywords`, `is_searchable`, `match_sql`: the one definition of a search term, shared by claim, concept and `compose` search; Unicode words, numbers of any length, English + Italian stopwords). `Retriever.search(keywords, limit)` from [retrieval.py](src/citefall/retrieval.py). `HybridRetriever` fuses retrievers by RRF (`ALEPH_RETRIEVER=hybrid` = lexical + embeddings). Defaults to `FTSRetriever` (SQLite FTS5 + BM25) when the store has `claims_fts` available, else `KeywordRetriever` (LIKE-based scoring). Plug in a different backend by passing an explicit `retriever=` — the rest of the pipeline is agnostic.
 3. **Context filter** — `_filter_claims_by_context` drops retracted (unless `include_retracted`) and filters by jurisdiction/date/domain using `source_metadata`. Drops are logged.
 3b. **Expand** (`_expand_evidence`, on unless `expand=False`) — add up to `retrieve_k // 2` claims that conflict with or are conditions of retrieved claims, context-filtered, each with an "included because" note; the claims block also lists each claim's conditions.
 4. **Retrieve concepts** — keyword match on `subject` OR `statement`, filtered to `status='active'`, ordered by confidence then `last_validated_at`. Default cap is `max(5, retrieve_k // 3)`.
@@ -196,7 +197,7 @@ Typed errors derive from `CitefallError`, with a stable `code` (the one the CLI 
 Deterministic and locale-aware. The `Normalizer` protocol exposes a single `normalize(s: str) -> str` method; two implementations ship:
 
 - **`EnglishNormalizer`** (locale `en`, default): lowercase → collapse whitespace → strip non-`\w\s-` → singularize the last word with simple rules (`-ies → -y`, `-sses → -ss`, trailing `-s` unless `-ss`/`-us`).
-- **`ItalianNormalizer`** (locale `it`, P1.3): adds Italian suffix rules (`-zioni → -zione`, `-nti → -nte`, `-nze → -nza`, `-che → -ca`, fallback `-i → -o`); preserves invariants ending in a stressed vowel (`-ità`, `-tù`, …).
+- **`ItalianNormalizer`** (locale `it`, P1.3): adds Italian suffix rules (`-zioni → -zione`, `-nti → -nte`, `-nze → -nza`, `-che → -ca`, fallback `-i → -o`); preserves invariants ending in a stressed vowel (`-ità`, `-tù`, …). Apostrophes separate words and a leading elided article is dropped (`l'omicidio` → `omicidio`). `Store.normalize_subject` keeps the older glued form (`lomicidio`) in a store that already uses it, until it is aliased.
 
 Every `add_claim` and both sides of `resolve_subject` dispatch through `Store.normalize_subject`, which calls the store's configured normalizer. Pass `--locale it` the first time you open a store (or `config-set locale it` later) to switch. Existing aliases were normalized under the old locale's rules, so switching mid-corpus is a deliberate migration — `Store.__init__` refuses to switch implicitly.
 
@@ -216,7 +217,7 @@ Tables:
 - `review_queue` — Phase 2 (schema migration 2).
 - `ingest_pending` — chunks an ingest still has to extract, with the conditions pre-pass result.
 
-Schema version 2 (`MIGRATIONS` in db.py; each migration runs inside an explicit `BEGIN`, since sqlite3 would otherwise autocommit DDL) adds `claims.{proposition, context_start, context_end}` (context backfilled with the frozen `fidelity._context_window_v2` — never edit it; change `context_window` instead — proposition left NULL) and `review_queue`. New stores run it too.
+Schema version 3 deletes rules left by an earlier disposition. Schema version 2 (`MIGRATIONS` in db.py; each migration runs inside an explicit `BEGIN`, since sqlite3 would otherwise autocommit DDL) adds `claims.{proposition, context_start, context_end}` (context backfilled with the frozen `fidelity._context_window_v2` — never edit it; change `context_window` instead — proposition left NULL) and `review_queue`. New stores run it too.
 
 Additional columns added via `_run_alters`:
 - `contradictions.{kind, disposition, disposition_at, candidate_disposition, overlap_score}`

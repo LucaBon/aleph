@@ -1965,9 +1965,9 @@ def cmd_compose(args, store: Store) -> int:
     claims but have no active (or attested) concept, so the agent knows
     where concept derivation would help.
     """
+    from .keywords import extract_keywords, is_searchable, match_sql
     from .query import (
         _expand_evidence,
-        _extract_keywords,
         _filter_claims_by_context,
         _group_by_disposition,
         _search,
@@ -1994,7 +1994,7 @@ def cmd_compose(args, store: Store) -> int:
                      f"context.date is not ISO parseable: {e}")
                 return 1
 
-    keywords = _extract_keywords(args.query)
+    keywords = extract_keywords(args.query)
     retriever = default_retriever(store)
     claim_rows = _search(retriever, keywords, args.k, ctx)
     claim_rows = _filter_claims_by_context(store, claim_rows, ctx)
@@ -2013,9 +2013,10 @@ def cmd_compose(args, store: Store) -> int:
     if keywords:
         like_parts = []
         params: list = []
-        for kw in (k.lower() for k in keywords if len(k) > 2):
-            like_parts.append("(LOWER(subject) LIKE ? OR LOWER(statement) LIKE ?)")
-            params.extend([f"%{kw}%", f"%{kw}%"])
+        for kw in (k.lower() for k in keywords if is_searchable(k)):
+            clause, param = match_sql("LOWER(subject || ' ' || statement)", kw)
+            like_parts.append(clause)
+            params.append(param)
         if like_parts:
             where = " OR ".join(like_parts)
             params.append(concept_k)
