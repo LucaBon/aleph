@@ -1237,33 +1237,21 @@ class Store:
 
     def resolve_subject(self, raw: str) -> str:
         """Normalize then resolve through the alias table (transitive, with cycle guard)."""
-        s = self.normalize_subject(raw)
-        seen = {s}
-        for _ in range(10):  # cycle guard
-            row = self.conn.execute(
-                "SELECT canonical_to FROM subject_aliases WHERE alias_from = ?", (s,)
-            ).fetchone()
-            if not row:
-                return s
-            s = row["canonical_to"]
-            if s in seen:
-                return s
-            seen.add(s)
-        return s
+        return self._alias_chain(self.normalize_subject(raw))[-1]
 
     def _alias_chain(self, normalized: str) -> list[str]:
-        """Every subject visited while resolving ``normalized`` (inclusive)."""
+        """Every subject visited while resolving ``normalized`` (inclusive).
+
+        Followed to its end however long it is: stopping early would leave
+        claims under an alias and let a cycle past the check in add_alias."""
         chain = [normalized]
-        s = normalized
-        for _ in range(10):  # cycle guard, as in resolve_subject
+        while True:
             row = self.conn.execute(
-                "SELECT canonical_to FROM subject_aliases WHERE alias_from = ?", (s,)
+                "SELECT canonical_to FROM subject_aliases WHERE alias_from = ?", (chain[-1],)
             ).fetchone()
-            if not row or row["canonical_to"] in chain:
-                break
-            s = row["canonical_to"]
-            chain.append(s)
-        return chain
+            if not row or row["canonical_to"] in chain:  # end, or cycle guard
+                return chain
+            chain.append(row["canonical_to"])
 
     def _log_alias_claims_tx(self, cx: sqlite3.Connection, claim_ids, subject: str) -> None:
         """Record that these claims, written as ``subject``, sit under another
@@ -1278,6 +1266,16 @@ class Store:
             cx.executemany(
                 "INSERT OR IGNORE INTO alias_rewrites (event_id, claim_id, old_subject) "
                 "VALUES (?, ?, ?)", [(event["id"], cid, hop) for cid in claim_ids])
+
+    def _unlog_alias_claims_tx(self, cx: sqlite3.Connection, claim_ids, subject: str) -> None:
+        """The reverse of :meth:`_log_alias_claims_tx`, for claims about to stop
+        resolving through ``subject``: the aliases from there on no longer cover
+        them, so undoing or overwriting one must not move them. Call it before
+        changing the alias that led there. Rows of undone events stay as history."""
+        cx.executemany(
+            "DELETE FROM alias_rewrites WHERE claim_id = ? AND event_id IN "
+            "(SELECT id FROM alias_events WHERE alias_from = ? AND undone_at IS NULL)",
+            [(cid, hop) for hop in self._alias_chain(subject) for cid in claim_ids])
 
     def add_alias(self, from_subject: str, to_subject: str, *, force: bool = False) -> dict:
         """Record that from_subject -> to_subject, and rewrite existing claims.
@@ -1329,6 +1327,7 @@ class Store:
                     "WHERE c.subject = ? AND ar.event_id = (SELECT MAX(id) FROM alias_events "
                     "WHERE alias_from = ? AND undone_at IS NULL)",
                     (self.resolve_subject(previous_to), f))]
+                self._unlog_alias_claims_tx(cx, affected, previous_to)
             cx.execute(
                 "INSERT OR REPLACE INTO subject_aliases (alias_from, canonical_to, created_at) "
                 "VALUES (?, ?, ?)",
@@ -1396,6 +1395,7 @@ class Store:
             ).fetchall()
             restored = [r["claim_id"] for r in rewrites if r["subject"] == current_target]
             skipped = [r["claim_id"] for r in rewrites if r["subject"] != current_target]
+            self._unlog_alias_claims_tx(cx, restored, event["canonical_to"])
             if event["previous_to"] is not None:
                 cx.execute(
                     "UPDATE subject_aliases SET canonical_to = ? WHERE alias_from = ?",
