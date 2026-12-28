@@ -18,7 +18,7 @@
 - Opposite predicates such as "causes" / "prevents" are recognized, also when both claims have the same object.
 - `ask` and `compose` keep searching when `--context` rejects the best-ranked claims. They used to filter only the first `-k`, and could find nothing.
 - `ask` uses attested concepts, not just active ones; `ask --json` reports `concept_ids_used`. Linked replications (1-2-3 and 3-4) are one group. Answers already cached stay as they are: run `aleph clear-cache` to regenerate them.
-- A plural search term also finds the singular that subjects are stored in ("batteries", "aggravanti").
+- Search matches singular and plural both ways, in subjects, predicates, objects and concepts: "battery" finds "batteries", "aggravanti" finds "aggravante". The rules are those of the store's locale; irregular plurals ("men", "uomini") are not covered. Full-text ranking counts the forms of a word as one word.
 - `ingest` no longer stores a claim twice when it falls in the overlap between two chunks. Duplicates already stored remain.
 - `source-add` returns the id (and path) of the source that has the same content. It used to return another version of the file, or null.
 - `alias-undo` also restores claims added after the merge, and `alias-add --force` moves the claims already merged. Neither covers claims added through an alias under an earlier version: which subject they were written under was not recorded. `concept-list --subject` finds concepts written under an aliased subject.

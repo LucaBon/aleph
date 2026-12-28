@@ -386,7 +386,7 @@ def _retrieve_concepts(
     params = []
     for k in kws:
         clause, clause_params = match_sql(
-            "LOWER(subject || ' ' || statement)", k, store.search_form(k))
+            "LOWER(subject || ' ' || statement)", k, store.search_forms(k))
         like_clauses.append(clause)
         params.extend(clause_params)
 

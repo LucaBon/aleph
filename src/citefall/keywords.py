@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Optional
+from collections.abc import Iterable
 
 # A word (accented letters and inner hyphens included: "52-bis") or a decimal
 # number. An apostrophe separates words: "dell'ente" is "dell" + "ente".
@@ -37,14 +37,22 @@ def extract_keywords(query: str) -> list[str]:
     return [w for w in words if w not in _STOP and is_searchable(w)]
 
 
-def match_sql(expr: str, term: str, canonical: Optional[str] = None) -> tuple[str, list[str]]:
+# Letters and digits for GLOB, which has no \w: a word ends where one of these
+# doesn't follow, as in the FTS5 index ("batteries," and "«batteries»" count).
+_LETTER = "0-9A-Za-z\u00aa\u00b5\u00ba\u00c0-\u024f"
+
+
+def match_sql(expr: str, term: str, forms: Iterable[str] = ()) -> tuple[str, list[str]]:
     """SQL condition, and its parameters, for ``term`` occurring in ``expr``.
-    A number must match whole: "52" isn't in "1952". So must ``canonical``,
-    the form subjects are stored in ("battery" for "batteries"): it is an
-    extra way to match, and as a substring "cars" would find "scarce"."""
+    A number must match whole: "52" isn't in "1952". So must each of
+    ``forms``, the term's other inflections (``Store.search_forms``): they
+    are extra ways to match, and as a substring "car", tried for "cars",
+    would find "scarce"."""
     if term.isascii() and term.isdigit():
         return f"(' ' || {expr} || ' ') GLOB ?", [f"*[^0-9]{term}[^0-9]*"]
-    if canonical is None:
-        return f"{expr} LIKE ?", [f"%{term}%"]
-    return (f"({expr} LIKE ? OR (' ' || {expr} || ' ') LIKE ?)",
-            [f"%{term}%", f"% {canonical} %"])
+    conds, params = [f"{expr} LIKE ?"], [f"%{term}%"]
+    for form in forms:
+        # LIKE first: it rejects most rows much faster than GLOB does.
+        conds.append(f"({expr} LIKE ? AND (' ' || LOWER({expr}) || ' ') GLOB ?)")
+        params += [f"%{form}%", f"*[^{_LETTER}]{form}[^{_LETTER}]*"]
+    return f"({' OR '.join(conds)})", params
