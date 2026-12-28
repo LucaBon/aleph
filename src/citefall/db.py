@@ -1803,9 +1803,11 @@ class Store:
             return cur.lastrowid
 
     def list_contradictions(self, only_open: bool = True) -> list[sqlite3.Row]:
+        """Contradictions, newest first. ``only_open`` leaves out those with an
+        inactive side: nothing is left to decide while it stays out."""
         sql = "SELECT * FROM contradictions"
         if only_open:
-            sql += " WHERE status = 'open'"
+            sql += f" WHERE {_OPEN_SQL}"
         sql += " ORDER BY detected_at DESC"
         return self.conn.execute(sql).fetchall()
 
@@ -1884,7 +1886,7 @@ class Store:
                 "SELECT COUNT(*) FROM claims WHERE status = 'superseded'"
             ).fetchone()[0],
             "contradictions_open": self.conn.execute(
-                "SELECT COUNT(*) FROM contradictions WHERE status = 'open'"
+                f"SELECT COUNT(*) FROM contradictions WHERE {_OPEN_SQL}"
             ).fetchone()[0],
             "cached_views": self.conn.execute("SELECT COUNT(*) FROM view_cache").fetchone()[0],
         }
@@ -2214,6 +2216,39 @@ class Store:
                      json.dumps(applies_when) if applies_when else None,
                      rationale_concept_id, time.time()),
                 )
+
+    def resolve_contradiction(self, contradiction_id: int, keep: int) -> None:
+        """Settle a contradiction in favour of ``keep``, which must be an
+        active member; the other claim stays as it is (see
+        :meth:`supersede_claim` to replace it). A different decision made
+        earlier is replaced whole, its rule and replicate bump included, or
+        its rationale concept could reopen this one. Raises
+        :class:`ResolutionRefused`."""
+        with self.tx() as cx:
+            row = cx.execute("SELECT * FROM contradictions WHERE id = ?",
+                             (contradiction_id,)).fetchone()
+            if row is None:
+                raise ResolutionRefused("contradiction_not_found",
+                                        f"no contradiction with id {contradiction_id}")
+            if keep not in (row["claim_a_id"], row["claim_b_id"]):
+                raise ResolutionRefused(
+                    "contradiction_invalid",
+                    f"claim {keep} is not part of contradiction {contradiction_id}")
+            status = self.get_claim(keep)["status"]
+            if status != "active":
+                raise ResolutionRefused("contradiction_member_inactive",
+                                        f"claim {keep} is {status}: it can't be kept")
+            if not (row["disposition"] in _KEEP_DROP_DISPOSITIONS
+                    and _contradiction_keep_id(cx, row) == keep):
+                _revert_replicate_bump_tx(cx, row)
+                cx.execute("UPDATE contradictions SET disposition = 'unresolved', "
+                           "confidence_delta_a = NULL, confidence_delta_b = NULL "
+                           "WHERE id = ?", (contradiction_id,))
+                cx.execute("DELETE FROM contradiction_rules WHERE contradiction_id = ?",
+                           (contradiction_id,))
+            cx.execute("UPDATE contradictions SET status = 'resolved', resolved_to = ? "
+                       "WHERE id = ?", (keep, contradiction_id))
+            _invalidate_cache_for_contradiction_tx(cx, contradiction_id, cause="resolve")
 
     def add_contradiction_cross_subject(
         self, a_id: int, b_id: int, *,

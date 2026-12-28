@@ -100,6 +100,14 @@ _NEGATION_PAIRS = [
     ("causes", "prevents"),
 ]
 
+def predicates_negate(store: Store, a_pred: str, b_pred: str) -> bool:
+    """Whether two stored predicates are a pair of :data:`_NEGATION_PAIRS`.
+    The pairs go through the store's normalizer, as stored predicates did
+    ("causes" is kept as "cause")."""
+    norm = store.normalize_subject
+    return any({a_pred, b_pred} == {norm(pos), norm(neg)} for pos, neg in _NEGATION_PAIRS)
+
+
 _TEMPORAL_KEYWORDS = {
     "year", "years", "month", "months", "day", "days", "decade", "decades",
     "century", "centuries", "before", "after", "since", "until", "date",
@@ -123,7 +131,8 @@ class ConflictCandidate:
 
 def classify_pair(store: Store, a, b) -> Optional[ConflictCandidate]:
     """Cheap typed classifier. Returns None if the pair is clearly not a
-    conflict (e.g. identical objects). Runs before any LLM call.
+    conflict (e.g. identical objects, unless one predicate negates the
+    other). Runs before any LLM call.
 
     WS-E.1: predicates are resolved through the domain-scoped predicate
     alias table before any negation/deontic pre-filter check, so two
@@ -136,10 +145,6 @@ def classify_pair(store: Store, a, b) -> Optional[ConflictCandidate]:
     """
     a_obj = a["object"].strip().lower()
     b_obj = b["object"].strip().lower()
-
-    # identical objects => no contradiction
-    if a_obj == b_obj:
-        return None
 
     # WS-E.2: sense disagreement suppresses the pre-filter
     a_sense_row = store.conn.execute(
@@ -166,6 +171,12 @@ def classify_pair(store: Store, a, b) -> Optional[ConflictCandidate]:
         b["predicate"], domain=b_meta.get("domain"),
     ).strip().lower()
 
+    negated = predicates_negate(store, a_pred, b_pred)
+    # Identical objects agree, unless the predicates are opposites ("causes
+    # fire" / "prevents fire").
+    if a_obj == b_obj and not negated:
+        return None
+
     # compute overlap
     try:
         overlap = store.conditions_overlap(a["id"], b["id"])
@@ -173,9 +184,8 @@ def classify_pair(store: Store, a, b) -> Optional[ConflictCandidate]:
         overlap = None
 
     # negation check
-    for pos, neg in _NEGATION_PAIRS:
-        if (a_pred == pos and b_pred == neg) or (a_pred == neg and b_pred == pos):
-            return ConflictCandidate(a["id"], b["id"], "negation", overlap)
+    if negated:
+        return ConflictCandidate(a["id"], b["id"], "negation", overlap)
 
     # normative check: deontic predicates
     if a_pred in _DEONTIC_VERBS or b_pred in _DEONTIC_VERBS:
@@ -216,9 +226,11 @@ def _get_source_meta(store: Store, claim) -> str:
 
 def _confirm_with_llm(
     store: Store, llm: LLM, a, b, candidate: ConflictCandidate,
-) -> Optional[dict]:
+) -> dict:
     """Ask the LLM to confirm a contradiction and propose a disposition.
-    Returns the parsed JSON result dict or None on failure."""
+    Returns the parsed JSON result dict. A failed call raises, and so does an
+    answer that isn't one: the caller must not read it as "no contradiction".
+    """
     a_span = store.get_span_text(a["id"]) or ""
     b_span = store.get_span_text(b["id"]) or ""
 
@@ -240,14 +252,18 @@ def _confirm_with_llm(
         b_only_conditions=", ".join(f"[claim:{c}]" for c in b_only) if b_only else "none",
     )
 
-    try:
-        result = llm.complete_json(DETECT_SYSTEM, user_msg, max_tokens=256)
-    except Exception:
-        return None
-
+    result = llm.complete_json(DETECT_SYSTEM, user_msg, max_tokens=256)
+    if result == []:  # MockLLM's "nothing found"
+        return {}
     if not isinstance(result, dict):
-        return None
+        raise ValueError(f"expected a JSON object, got {type(result).__name__}")
     return result
+
+
+def _pair_failed(a, b, e: Exception) -> dict:
+    log("contradiction_check_failed", level="warning", claim_a=a["id"], claim_b=b["id"],
+        error=type(e).__name__, message=str(e))
+    return {"claim_a": a["id"], "claim_b": b["id"], "error": f"{type(e).__name__}: {e}"}
 
 
 def detect_for_claim(
@@ -273,8 +289,12 @@ def detect_for_claim(
             continue
 
         if run_llm:
-            result = _confirm_with_llm(store, llm, claim, other, candidate)
-            if not result or not result.get("contradicts"):
+            try:
+                result = _confirm_with_llm(store, llm, claim, other, candidate)
+            except Exception as e:
+                _pair_failed(claim, other, e)
+                continue
+            if not result.get("contradicts"):
                 continue
             kind = result.get("kind", candidate.kind)
             cand_disp = result.get("candidate_disposition", "unresolved")
@@ -305,7 +325,10 @@ def detect_all(
     verbose: bool = False,
 ) -> dict:
     """Batch scan. Groups active claims by subject and runs pairwise
-    classify_pair -> LLM confirmer. Returns a summary dict."""
+    classify_pair -> LLM confirmer. Returns a summary dict; ``errors`` lists
+    the pairs whose LLM call failed, which are neither confirmed nor cleared.
+
+    ``since`` keeps the pairs with at least one claim extracted since then."""
     claims = store.all_active_claims()
 
     # optional: filter by subject
@@ -313,17 +336,20 @@ def detect_all(
         canonical = store.resolve_subject(subject)
         claims = [c for c in claims if c["subject"] == canonical]
 
-    # optional: filter by since (extracted_at)
-    if since is not None:
-        claims = [c for c in claims if c["extracted_at"] >= since]
+    def is_new(c) -> bool:
+        return since is None or c["extracted_at"] >= since
+
+    # New claims first: of several saying the same thing, only the first is
+    # compared below, and an old one would hide the new one.
+    claims.sort(key=lambda c: not is_new(c))
 
     # group by subject
     groups: dict[str, list] = defaultdict(list)
     for c in claims:
         groups[c["subject"]].append(c)
 
-    # only inspect groups with multiple claims
-    candidates = [(k, v) for k, v in groups.items() if len(v) >= 2]
+    # only inspect groups with multiple claims, at least one of them new
+    candidates = [(k, v) for k, v in groups.items() if len(v) >= 2 and is_new(v[0])]
     if verbose:
         print(f"scanning {len(candidates)} candidate groups...")
 
@@ -332,6 +358,7 @@ def detect_all(
     by_kind: dict[str, int] = defaultdict(int)
     by_candidate_disposition: dict[str, int] = defaultdict(int)
     new_contradictions: list[dict] = []
+    errors: list[dict] = []
 
     for subj, members in candidates:
         # pairwise among distinct (predicate, object) combinations
@@ -347,6 +374,8 @@ def detect_all(
         for i in range(len(unique)):
             for j in range(i + 1, len(unique)):
                 a, b = unique[i], unique[j]
+                if not (is_new(a) or is_new(b)):
+                    continue
                 candidate = classify_pair(store, a, b)
                 if candidate is None:
                     continue
@@ -356,8 +385,10 @@ def detect_all(
                     continue
 
                 checked += 1
-                result = _confirm_with_llm(store, llm, a, b, candidate)
-                if not result:
+                try:
+                    result = _confirm_with_llm(store, llm, a, b, candidate)
+                except Exception as e:
+                    errors.append(_pair_failed(a, b, e))
                     continue
 
                 if bool(result.get("contradicts")):
@@ -401,6 +432,8 @@ def detect_all(
         "by_kind": dict(by_kind),
         "by_candidate_disposition": dict(by_candidate_disposition),
         "new_contradictions": new_contradictions,
+        "pairs_failed": len(errors),
+        "errors": errors,
     }
 
 
@@ -455,8 +488,9 @@ def dispose(
         raise ValueError("contradiction_not_found")
 
     # A resolution must rest on claims that are live. The only exception is
-    # the dropped side of a `retracted` disposition, which may already be out
-    # of the active set (e.g. its source was retracted first).
+    # the dropped side, which may already be out of the active set: of a
+    # `retracted` disposition (e.g. its source was retracted first), or of a
+    # `supersede` if ``keep`` is what superseded it.
     pair = (crow["claim_a_id"], crow["claim_b_id"])
     if keep is not None and keep not in pair:
         raise ValueError("keep_not_in_contradiction")
@@ -471,6 +505,9 @@ def dispose(
     if disposition == "retracted" and drop is not None and keep is None:
         keep = pair[0] if drop == pair[1] else pair[1]
     exempt = {drop} if disposition == "retracted" else set()
+    if disposition == "supersede" and keep is not None and drop is not None \
+            and store.get_claim(drop)["superseded_by"] == keep:
+        exempt = {drop}
     for cid in pair:
         if cid in exempt:
             continue

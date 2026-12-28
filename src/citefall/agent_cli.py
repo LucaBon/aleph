@@ -14,10 +14,10 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from .db import Store
+from .db import _OPEN_SQL, Store
 from .errors import (
-    DuplicateContent, InactiveCitation, RetractionRefused, SourceRetracted,
-    SupersedeRefused, UncitableConcept,
+    DuplicateContent, InactiveCitation, ResolutionRefused, RetractionRefused,
+    SourceRetracted, SupersedeRefused, UncitableConcept,
 )
 
 
@@ -739,7 +739,9 @@ def cmd_contradiction_add(args, store: Store) -> int:
              "cannot contradict a claim with itself",
              claim_id=claim_a)
         return 1
-    if a["object"].strip().lower() == b["object"].strip().lower():
+    from .contradictions import predicates_negate
+    if (a["object"].strip().lower() == b["object"].strip().lower()
+            and not predicates_negate(store, a["predicate"], b["predicate"])):
         _err(
             "contradiction_invalid",
             "claims have identical objects — nothing to contradict",
@@ -820,6 +822,8 @@ def cmd_contradiction_list(args, store: Store) -> int:
         entry = {
             "contradiction_id": r["id"],
             "status": r["status"],
+            # open, but not a live conflict while one side is out
+            "inactive_claim_ids": [c["id"] for c in (a, b) if c and c["status"] != "active"],
             "cross_subject": bool(cross_flag),
             "relation_kind": r["relation_kind"] if "relation_kind" in r.keys() else None,
             "claim_a": {"id": a["id"], "subject": a["subject"],
@@ -896,14 +900,17 @@ def cmd_contradiction_resolve(args, store: Store) -> int:
         except SupersedeRefused as e:
             _err(e.code, str(e), claim_id=e.claim_id)
             return 1
-    with store.tx() as cx:
-        cx.execute(
-            "UPDATE contradictions SET status = 'resolved', resolved_to = ? WHERE id = ?",
-            (args.keep, args.contradiction_id),
-        )
-        from .db import _invalidate_cache_for_contradiction_tx
-        _invalidate_cache_for_contradiction_tx(cx, args.contradiction_id, cause="resolve")
-    _ok({"resolved": args.contradiction_id, "kept": args.keep, "superseded": args.drop})
+    try:
+        store.resolve_contradiction(args.contradiction_id, args.keep)
+    except ResolutionRefused as e:
+        _err(e.code, str(e), contradiction_id=args.contradiction_id, keep=args.keep)
+        return 1
+    out = {"resolved": args.contradiction_id, "kept": args.keep, "superseded": args.drop}
+    after = store.conn.execute("SELECT disposition FROM contradictions WHERE id = ?",
+                               (args.contradiction_id,)).fetchone()["disposition"]
+    if (crow["disposition"] or "unresolved") not in ("unresolved", after):
+        out["replaced_disposition"] = crow["disposition"]
+    _ok(out)
     return 0
 
 
@@ -1533,6 +1540,10 @@ def cmd_contradiction_dispose(args, store: Store) -> int:
                     "current_status": concept["status"],
                     "required_status": "active",
                 }
+        if code == "contradiction_member_inactive":
+            details = {"next_step": (
+                "nothing to decide while a claim of the pair is inactive: the "
+                "contradiction counts as open again only if it comes back")}
         _err(code, str(e), **details)
         return 1
 
@@ -2397,7 +2408,7 @@ def cmd_report_agent(args, store: Store) -> int:
         "SELECT disposition, COUNT(*) FROM contradictions GROUP BY disposition"
     ).fetchall())
     open_count = cx.execute(
-        "SELECT COUNT(*) FROM contradictions WHERE status = 'open'"
+        f"SELECT COUNT(*) FROM contradictions WHERE {_OPEN_SQL}"
     ).fetchone()[0]
     resolved_count = cx.execute(
         "SELECT COUNT(*) FROM contradictions WHERE status = 'resolved'"

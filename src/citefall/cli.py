@@ -204,6 +204,9 @@ def cmd_lint(args) -> int:
     llm = _llm(args)
     summary = lint_cmd(store, llm, verbose=args.verbose)
     print(json.dumps(summary, indent=2))
+    if summary["pairs_failed"]:
+        print(f"{summary['pairs_failed']} of {summary['pairs_checked']} pairs were not "
+              f"checked: the LLM call failed", file=sys.stderr)
     open_contradictions = store.list_contradictions(only_open=True)
     if open_contradictions:
         print(f"\n{len(open_contradictions)} open contradictions:")
