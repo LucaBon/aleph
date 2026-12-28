@@ -26,12 +26,18 @@ from .errors import InvalidLocale
 
 
 class Normalizer(Protocol):
-    """The one method every normalizer must implement."""
+    """The methods every normalizer must implement."""
 
     locale: str
 
     def normalize(self, s: str) -> str:
         """Return the canonical form of ``s`` for this locale."""
+        ...
+
+    def plurals(self, s: str) -> list[str]:
+        """The plurals a canonical form may have, on its last word. Only for
+        searching text stored as written: spelling doesn't always settle the
+        plural, so some candidates may not be words (they match nothing)."""
         ...
 
 
@@ -80,6 +86,17 @@ class EnglishNormalizer:
         ):
             words[-1] = last[:-1]
         return " ".join(words)
+
+    def plurals(self, s: str) -> list[str]:
+        if not s or not s[-1].isalpha():
+            return []
+        if s.endswith("y") and s[-2:-1] not in tuple("aeiou"):
+            return [s[:-1] + "ies"]
+        if s.endswith(("s", "x", "z", "ch", "sh")):
+            return [s + "es"]
+        if s.endswith("o"):
+            return [s + "s", s + "es"]  # photos, vetoes
+        return [s + "s"]
 
 
 # An apostrophe in Italian marks an elided vowel between two words.
@@ -166,6 +183,30 @@ class ItalianNormalizer:
             last = last[:-1] + "o"
         words[-1] = last
         return " ".join(words)
+
+    # Singular ending -> plural endings, longest first. "-a" -> "-i" only
+    # where it is regular ("problema", "giurista"): elsewhere it gives another
+    # word ("colpa" -> "colpi").
+    PLURAL_RULES: list[tuple[str, tuple[str, ...]]] = [
+        ("ista", ("isti", "iste")),
+        ("cia", ("ce", "cie")),            # minacce, denunce; farmacie
+        ("gia", ("ge", "gie")),
+        ("ca", ("che",)),
+        ("ga", ("ghe",)),
+        ("ma", ("me", "mi")),              # norme; problemi
+        ("a", ("e",)),
+        ("io", ("i", "ii")),               # omicidi; rinvii
+        ("co", ("ci", "chi")),             # medici; elenchi
+        ("go", ("gi", "ghi")),
+        ("o", ("i",)),
+        ("e", ("i",)),
+    ]
+
+    def plurals(self, s: str) -> list[str]:
+        for singular, endings in self.PLURAL_RULES:
+            if s.endswith(singular):
+                return [s[: -len(singular)] + e for e in endings]
+        return []
 
 
 NORMALIZERS: dict[str, type] = {

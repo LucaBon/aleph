@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import time
@@ -430,6 +431,10 @@ _OPEN_SQL = (
     "status = 'open' AND NOT EXISTS (SELECT 1 FROM claims c "
     "WHERE c.id IN (claim_a_id, claim_b_id) AND c.status != 'active')"
 )
+
+
+# k1 + 1 in FTS5's bm25(), whose k1 is fixed at 1.2.
+_BM25_SATURATION = 2.2
 
 
 def _statuses_sql(include_retracted: bool) -> str:
@@ -1018,13 +1023,18 @@ class Store:
             return old
         return new
 
-    def search_form(self, term: str) -> Optional[str]:
-        """The form ``term`` takes in stored subjects and predicates ("battery"
-        for "batteries"), or None if it adds nothing to a search for it."""
+    def search_forms(self, term: str) -> list[str]:
+        """The other forms ``term`` may take in a claim: the canonical one
+        that subjects and predicates are stored in ("battery" for
+        "batteries"), and the plurals of that, since objects and concept
+        statements are stored as written."""
         if any(c.isdigit() for c in term):  # normalizing would turn 0.5 into 05
-            return None
+            return []
         form = self.normalize_subject(term)
-        return form if form != term.lower() and is_searchable(form) else None
+        if not is_searchable(form):
+            return []
+        return [f for f in [form, *self._normalizer.plurals(form)]
+                if f != term.lower() and is_searchable(f)]
 
     def get_config(self, key: str) -> Optional[str]:
         """Return the stored value for ``key`` or ``None`` if unset."""
@@ -1715,7 +1725,7 @@ class Store:
             return []
         # build a CASE expression that counts matches
         matches = [match_sql("(c.subject||' '||c.predicate||' '||c.object)", k,
-                             self.search_form(k)) for k in kws]
+                             self.search_forms(k)) for k in kws]
         match_exprs = " + ".join(f"(CASE WHEN {cond} THEN 1 ELSE 0 END)" for cond, _ in matches)
         params = [param for _, ps in matches for param in ps]
         sql = f"""
@@ -1752,35 +1762,90 @@ class Store:
         if expand_aliases:
             from . import predicates
             keywords = predicates.expand_keywords(self, keywords, domain=domain)
-        # A plural also matches the singular that subjects are stored in.
-        keywords = [f for k in keywords for f in (k, self.search_form(k)) if f]
+        # One group of phrases per term: the term and its other forms.
         # Punctuation separates words, as in the index: "dell'ente" becomes
-        # the phrase "dell ente".
-        cleaned = [re.sub(r"[^\w-]+", " ", k.lower()).strip() for k in keywords]
-        cleaned = [k for k in cleaned if is_searchable(k)]
-        if not cleaned:
-            return []
-        # double-quote each term to avoid FTS5 interpreting punctuation/syntax
-        match_query = " OR ".join(f'"{k}"' for k in dict.fromkeys(cleaned))
-        sql = f"""
-            SELECT c.*,
-                   SUBSTR(s.content, c.span_start + 1, c.span_end - c.span_start)
-                       AS span_text,
-                   bm25(claims_fts) AS bm25_score
-            FROM claims_fts
-            JOIN claims c ON c.id = claims_fts.rowid
-            JOIN sources s ON c.source_id = s.id
-            WHERE claims_fts MATCH ?
-              AND c.status IN ({_statuses_sql(include_retracted)})
-            ORDER BY bm25(claims_fts), c.confidence DESC, c.extracted_at DESC
-            LIMIT ?
-        """
+        # the phrase "dell ente". Two forms of one word make the same group.
+        groups = {}
+        for k in keywords:
+            forms = (re.sub(r"[^\w-]+", " ", f.lower()).strip()
+                     for f in (k, *self.search_forms(k)))
+            phrases = dict.fromkeys(f for f in forms if is_searchable(f))
+            if phrases:
+                groups.setdefault(frozenset(phrases), list(phrases))
+        # Several queries: read them from one snapshot, so another process's
+        # write can't fall between them.
+        own_tx = not self.conn.in_transaction
+        if own_tx:
+            self.conn.execute("BEGIN")
         try:
-            return self.conn.execute(sql, (match_query, limit)).fetchall()
+            scores, claims = self._bm25_by_term(list(groups.values()))
+            statuses = ("active", "retracted") if include_retracted else ("active",)
+            ranked = sorted(
+                (i for i in scores if claims[i]["status"] in statuses),
+                key=lambda i: (scores[i], -claims[i]["confidence"], -claims[i]["extracted_at"]))
+            # Only the rows returned are read in full.
+            return [self.conn.execute(
+                """
+                SELECT c.*,
+                       SUBSTR(s.content, c.span_start + 1, c.span_end - c.span_start)
+                           AS span_text,
+                       ? AS bm25_score
+                FROM claims c JOIN sources s ON c.source_id = s.id
+                WHERE c.id = ?
+                """,
+                (scores[i], i),
+            ).fetchone() for i in (ranked if limit < 0 else ranked[:limit])]
         except sqlite3.OperationalError:
             # malformed FTS query (e.g. all tokens stripped by tokenizer) —
             # return no hits rather than erroring
             return []
+        finally:
+            if own_tx:
+                self.conn.rollback()  # nothing was written
+
+    def _bm25_by_term(
+        self, terms: list[list[str]],
+    ) -> tuple[dict[int, float], dict[int, sqlite3.Row]]:
+        """BM25 of each claim matching any of ``terms``, whatever its status,
+        by claim id (lower is better, as in FTS5), and the columns that break
+        ties. Each term is a list of phrases counted as one
+        word: FTS5's own bm25() would score "battery" and "batteries" as two
+        terms, counting a claim with both twice and overrating the rarer one.
+        A term with one matching phrase scores exactly as in FTS5."""
+        def idf(hits: int) -> float:
+            return max(math.log((total - hits + 0.5) / (hits + 0.5)), 1e-6)
+
+        total = self.conn.execute("SELECT count(*) FROM claims_fts_docsize").fetchone()[0]
+        scores: dict[int, float] = {}
+        claims: dict[int, sqlite3.Row] = {}
+        for phrases in terms:
+            found = []
+            for phrase in phrases:
+                # double-quoted, so FTS5 doesn't interpret punctuation/syntax
+                rows = self.conn.execute(
+                    "SELECT c.id, bm25(claims_fts) AS score, c.status, c.confidence, "
+                    "c.extracted_at FROM claims_fts JOIN claims c ON c.id = claims_fts.rowid "
+                    "WHERE claims_fts MATCH ?", (f'"{phrase}"',)).fetchall()
+                if rows:
+                    found.append([(r["id"], r["score"]) for r in rows])
+                    claims.update((r["id"], r) for r in rows)
+            if len(found) == 1:
+                for claim_id, score in found[0]:
+                    scores[claim_id] = scores.get(claim_id, 0.0) + score
+                continue
+            # A phrase scores idf * (k1+1) * f/(f+K), where K depends only on
+            # the claim's length. Recover f/K, add it up over the phrases, and
+            # apply the formula to the sum.
+            ratio: dict[int, float] = {}
+            for rows in found:
+                weight = idf(len(rows)) * _BM25_SATURATION
+                for claim_id, score in rows:
+                    part = -score / weight
+                    ratio[claim_id] = ratio.get(claim_id, 0.0) + part / (1 - part)
+            weight = idf(len(ratio)) * _BM25_SATURATION
+            for claim_id, r in ratio.items():
+                scores[claim_id] = scores.get(claim_id, 0.0) - weight * r / (r + 1)
+        return scores, claims
 
     def all_active_claims(self) -> list[sqlite3.Row]:
         return self.conn.execute(
