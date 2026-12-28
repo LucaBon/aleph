@@ -1,6 +1,8 @@
 """Aliases: undoing, overwriting and reading through them."""
 from __future__ import annotations
 
+import pytest
+
 from builders import add_attested_concept as _concept, add_claim as _claim
 
 
@@ -41,6 +43,75 @@ def test_force_moves_the_claims_already_merged(store):
     assert subjects() == ["cell"] * 3
     store.undo_alias("pack")
     assert subjects() == ["pack", "pack", "cell"]
+
+
+def _subject(store, claim):
+    return store.get_claim(claim)["subject"]
+
+
+def test_undoing_a_forced_alias_takes_the_claim_off_the_chain(store):
+    # cell -> battery is overwritten by cell -> pack -> battery, then restored:
+    # the claim no longer goes through pack, so undoing pack must not move it.
+    store.add_alias("pack", "battery")
+    claim = _claim(store, "a", subject="cell")
+    store.add_alias("cell", "battery")
+    store.add_alias("cell", "pack", force=True)
+    store.undo_alias("cell")
+    assert _subject(store, claim) == "battery"
+    assert store.undo_alias("pack")["claims_restored"] == []
+    assert _subject(store, claim) == store.resolve_subject("cell") == "battery"
+    store.undo_alias("cell")
+    assert _subject(store, claim) == "cell"
+
+
+@pytest.mark.parametrize("claim_first", [True, False])
+@pytest.mark.parametrize("change_pack", [
+    lambda s: s.undo_alias("pack"),
+    lambda s: s.add_alias("pack", "motor", force=True),
+])
+def test_overwriting_an_alias_takes_the_claim_off_the_old_chain(store, claim_first, change_pack):
+    if claim_first:
+        claim = _claim(store, "a", subject="cell")
+    store.add_alias("cell", "pack")
+    store.add_alias("pack", "battery")
+    if not claim_first:
+        claim = _claim(store, "a", subject="cell")
+    store.add_alias("cell", "battery", force=True)  # no longer through pack
+    change_pack(store)
+    assert _subject(store, claim) == store.resolve_subject("cell") == "battery"
+
+
+def test_undoing_an_alias_takes_the_claim_off_the_rest_of_the_chain(store):
+    store.add_alias("pack", "battery")
+    store.add_alias("cell", "pack")
+    claim = _claim(store, "a", subject="cell")
+    store.undo_alias("cell")
+    store.add_alias("battery", "cell")  # pack -> battery -> cell
+    store.undo_alias("pack")
+    assert _subject(store, claim) == store.resolve_subject("cell") == "cell"
+
+
+def test_a_claim_that_returns_to_a_chain_is_covered_again(store):
+    store.add_alias("pack", "motor")
+    store.add_alias("pack", "battery", force=True)  # two live merges of pack
+    store.add_alias("cell", "pack")
+    claim = _claim(store, "a", subject="cell")
+    store.add_alias("cell", "engine", force=True)
+    store.undo_alias("cell")
+    subjects = [_subject(store, claim)]
+    for alias in ("pack", "pack", "cell"):
+        assert store.undo_alias(alias)["claims_restored"] == [claim]
+        subjects.append(_subject(store, claim))
+    assert subjects == ["battery", "motor", "pack", "cell"]
+
+
+def test_long_chains_are_followed_to_the_end(store):
+    names = [f"part {c}" for c in "abcdefghijklmno"]
+    claim = _claim(store, "a", subject=names[0])
+    for a, b in zip(names, names[1:]):
+        store.add_alias(a, b)
+    assert _subject(store, claim) == store.resolve_subject(names[0]) == names[-1]
+    assert store.add_alias(names[-1], names[0])["note"] == "would-create-cycle"
 
 
 def test_concepts_are_found_through_the_alias(store, cli):

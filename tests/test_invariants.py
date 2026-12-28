@@ -295,6 +295,43 @@ class CascadeMachine(RuleBasedStateMachine):
 TestCascade = CascadeMachine.TestCase
 
 
+class AliasMachine(RuleBasedStateMachine):
+    """Aliases and claims only: CascadeMachine rarely spends enough steps on
+    aliases to reach a chain that is overwritten, undone and undone again."""
+
+    SUBJECTS = ["battery", "cell", "pack", "motor", "engine"]
+
+    def __init__(self):
+        super().__init__()
+        self.store = Store(":memory:")
+        self.sid = self.store.add_source("a.txt", "content")
+        self.written_as = {}
+
+    def teardown(self):
+        self.store.close()
+
+    @rule(subject=st.sampled_from(SUBJECTS))
+    def add_claim(self, subject):
+        cid = self.store.add_claim(self.sid, subject, "has", "content", 0, 7, 0.8)
+        self.written_as[cid] = subject
+
+    @rule(a=st.sampled_from(SUBJECTS), b=st.sampled_from(SUBJECTS), force=st.booleans())
+    def add_alias(self, a, b, force):
+        self.store.add_alias(a, b, force=force)
+
+    @rule(a=st.sampled_from(SUBJECTS))
+    def undo_alias(self, a):
+        self.store.undo_alias(a)
+
+    @invariant()
+    def every_claim_is_where_its_subject_resolves(self):
+        for cid, subject in self.written_as.items():
+            assert self.store.get_claim(cid)["subject"] == self.store.resolve_subject(subject)
+
+
+TestAliases = AliasMachine.TestCase
+
+
 # ---------- targeted scenarios ----------
 #
 # Deep states the random walk reaches rarely. Each one is a leakage channel:
