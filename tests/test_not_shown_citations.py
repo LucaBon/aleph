@@ -1,4 +1,4 @@
-"""``ask`` names the cited claims the synthesizer wasn't given, fresh or cached,
+"""``ask`` names the cited claims and concepts the synthesizer wasn't given, fresh or cached,
 and leaves their verdicts alone."""
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from builders import add_claim
+from builders import add_attested_concept, add_claim
 from citefall.cli import main
 from citefall.db import Store, check_invariants
 from citefall.query import _NOT_SHOWN_NOTE, query
@@ -87,3 +87,35 @@ def test_ask_json_lists_it(store, tmp_path, capsys):
                  "--json", "--context", json.dumps(IT)]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["claim_ids_not_shown"] == [2] and "not shown to the model" in out["answer"]
+
+
+def test_concept_not_retrieved_is_named_fresh_and_cached(store):
+    c = add_attested_concept(store, 1, subject="tyre", statement="Tyres wear slowly")
+    llm = CountingLLM(f"It is 88% [claim:1]. Tyres wear [concept:{c}].")
+    fresh, cached = query(store, llm, Q), query(store, llm, Q)
+    assert cached.from_cache and [x.verdict for x in fresh.citations] == ["GROUNDED"] * 2
+    for r in (fresh, cached):
+        assert (r.claim_ids_not_shown, r.concept_ids_not_shown) == ([], [c])
+        assert r.answer.count(_NOT_SHOWN_NOTE) == 1 and r.answer.endswith(f"concepts {c}")
+    assert check_invariants(store.conn) == []
+
+
+def test_claims_and_concepts_share_one_note(store):
+    c = add_attested_concept(store, 1, subject="tyre", statement="Tyres wear slowly")
+    r = query(store, CountingLLM(f"Both [claim:2][concept:{c}]."), Q, context=IT)
+    assert r.answer.endswith(f"claims 2; concepts {c}")
+
+
+def test_shown_or_uncitable_concept_gets_no_note(store):
+    c = add_attested_concept(store, 1)  # subject "battery": retrieved
+    r = query(store, CountingLLM(f"Scopes differ [concept:{c}][concept:99]."), Q)
+    assert r.concept_ids_not_shown == [] and _NOT_SHOWN_NOTE not in r.answer
+
+
+def test_rationale_of_a_shown_reconcile_counts_as_shown(store):
+    c = add_attested_concept(store, 1, subject="tyre", statement="Tyres wear slowly")
+    ct = store.add_contradiction(1, 2)
+    store.update_contradiction_disposition(ct, "reconcile", rule="scopes differ",
+                                           rationale_concept_id=c)
+    r = query(store, CountingLLM(f"Scopes differ [concept:{c}]."), Q)
+    assert r.concept_ids_not_shown == [] and _NOT_SHOWN_NOTE not in r.answer

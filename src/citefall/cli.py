@@ -125,6 +125,7 @@ def cmd_ask(args) -> int:
             "counter_evidence": result.counter_evidence,
             "retracted_claim_ids_used": result.retracted_claim_ids_used,
             "claim_ids_not_shown": result.claim_ids_not_shown,
+            "concept_ids_not_shown": result.concept_ids_not_shown,
             "from_cache": result.from_cache,
             "citations": [
                 {"sentence": c.sentence, "claim_ids": c.claim_ids,
