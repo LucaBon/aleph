@@ -1,6 +1,6 @@
 """Aleph live benchmark — runs against the real Anthropic API.
 
-Requires ANTHROPIC_API_KEY. Produces the same table shape as run.py, except:
+Requires ANTHROPIC_API_KEY or GEMINI_API_KEY. Produces the same table shape as run.py, except:
 - Numbers are not deterministic (real LLM).
 - The "Without Aleph" naive-baseline column is not computed here; the offline
   fake-vs-fake benchmark (benchmark/run.py) owns that comparison. What this
@@ -24,18 +24,18 @@ sys.path.insert(0, str(ROOT / "src"))
 from citefall.db import Store  # noqa: E402
 from citefall.ingest import ingest_file  # noqa: E402
 from citefall.lint import lint as lint_cmd  # noqa: E402
-from citefall.llm import LLM  # noqa: E402
+from citefall.llm import make_llm, missing_api_key  # noqa: E402
 from citefall.query import query as query_cmd  # noqa: E402
 
 
 def main() -> int:
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        print("ANTHROPIC_API_KEY not set — this script hits the real API.", file=sys.stderr)
+    if missing_api_key():
+        print(f"{missing_api_key()} — this script hits the real API.", file=sys.stderr)
         return 2
 
     gt = json.loads((ROOT / "benchmark" / "ground_truth.json").read_text())
     corpus_dir = ROOT / "benchmark" / "corpus"
-    llm = LLM()
+    llm = make_llm()
 
     with tempfile.TemporaryDirectory() as d:
         store = Store(Path(d) / "live.db")

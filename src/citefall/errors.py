@@ -134,6 +134,12 @@ class ResolutionRefused(CitefallError, ValueError):
         super().__init__(message)
 
 
+class LLMRequestFailed(CitefallError, RuntimeError):
+    """The LLM's API refused a request, stayed unreachable or gave no answer."""
+
+    code = "llm_request_failed"
+
+
 class MissingDependency(CitefallError, RuntimeError):
     """An optional package is needed for this feature."""
 

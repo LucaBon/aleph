@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Gemini models can be used in place of Claude (`GEMINI_API_KEY`, `--model gemini-...`), with no extra package. Library: `GeminiLLM`, `make_llm`, and `LLMRequestFailed` for a request Gemini refuses or doesn't answer.
 - `ask` now reads mixed and repeated citations (`[claim:7,concept:3]`, `[claim:1, claim:2]`). They used to go unverified, and the cached answer survived the retraction of its source. Affected cached answers are regenerated, and `invariant-check` reports them.
 - An ingest whose extraction fails reports `failed` or `partial` (and exits 1) instead of `ingested`. Ingesting the file again retries only the missing chunks. A file whose extraction failed under an earlier version still reads as "already ingested": run `aleph remove` on it, then ingest it again.
 - An answer whose verifier call failed is no longer cached.

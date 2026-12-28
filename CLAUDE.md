@@ -44,7 +44,7 @@ pytest
 
 Both e2e scripts import the installed `aleph` package, so run `pip install -e .[dev]` first; `e2e_agent_mode.py` needs the `aleph` console script on `PATH`.
 
-### API-mode commands (require `ANTHROPIC_API_KEY` and the `anthropic` extra: `pip install -e .[anthropic]`)
+### API-mode commands (require `ANTHROPIC_API_KEY` and the `anthropic` extra: `pip install -e .[anthropic]`; or `GEMINI_API_KEY` and a `gemini-*` model, no extra)
 ```bash
 aleph ingest PATH [PATH ...] [--extract-conditions]  # recurses; .txt/.md/.markdown only
 aleph ask "question" [-k 30] [--no-verify] [--no-cache] [--json] [--context JSON] [--verifier llm|layered] [--no-expand]
@@ -55,7 +55,7 @@ aleph remove SOURCE_ID
 aleph stats
 aleph clear-cache
 ```
-Global flags: `--db PATH` (default: `./aleph.db` if it exists, else `~/.aleph/aleph.db`), `--model MODEL` (default: `$ALEPH_MODEL` or `claude-opus-4-7`).
+Global flags: `--db PATH` (default: `./aleph.db` if it exists, else `~/.aleph/aleph.db`), `--model MODEL` (default: `$ALEPH_MODEL`, else `claude-opus-4-7`, or `gemini-3.5-flash-lite` when only `GEMINI_API_KEY` is set).
 
 - `ingest` stores the source together with one `ingest_pending` row per chunk and deletes each row once its chunk is extracted. `status` is `ingested`, `partial`, `failed` or `skipped`; ingesting a partial or failed file again retries only the pending chunks (exit code 1 while any fail).
 - `ingest` reports per file: claims added, dropped (ungrounded) and flagged for fidelity review, LLM token usage, list-price cost, and cost per 1k source tokens (source tokens estimated as chars / 4; unknown model price ⇒ cost `None`, never a guess). Prices live in `PRICES_PER_MTOK` in [llm.py](src/citefall/llm.py).
@@ -126,6 +126,7 @@ Recall@k with relevant claims named by `source` + `span_contains`. Shipped query
 
 ### Environment
 - `ANTHROPIC_API_KEY` — required for the `LLM_COMMANDS` set (API-mode `ingest`/`ask`/`lint` plus the agent-mode LLM-calling commands listed above). Gated in [cli.py:263](src/citefall/cli.py#L263).
+- `GEMINI_API_KEY` — the same, for `gemini-*` models. `llm.missing_api_key(model)` is the one check of which key a model needs.
 - `ALEPH_MODEL` — default model override ([llm.py](src/citefall/llm.py)).
 - `ALEPH_ENTAILER=nli` (optional `ALEPH_ENTAILER_MODEL`) — turns on the layered verifier's NLI entailment layer (needs the `embeddings` extra).
 
@@ -191,7 +192,7 @@ The pipeline is always `SYNTHESIZE_V2` — v1 prompts are kept in the file for r
 Typed errors derive from `CitefallError`, with a stable `code` (the one the CLI envelope emits) and details as attributes. Those that replaced a bare `ValueError` still subclass it. `main` turns any `CitefallError` a command doesn't handle into the JSON envelope (or a stderr message, exit 2, in API mode). Use them in new library code instead of encoding IDs in a message; some older paths (e.g. `contradictions.dispose`) still raise plain `ValueError`.
 
 ### LLM adapter boundary ([src/citefall/llm.py](src/citefall/llm.py))
-`LLM.complete` and `LLM.complete_json` are the only two methods any other module calls. `complete_json` strips ```json fences and retries once with a "re-emit as strict JSON" nudge on parse failure. To swap Anthropic for another provider, rewrite this file — nothing else imports the SDK. `anthropic` is an optional extra, imported only when `LLM()` is constructed; the rest of aleph has no dependencies, and `import citefall` must stay free of side effects (no log handlers, no SDK import).
+`LLM.complete` and `LLM.complete_json` are the only two methods any other module calls. `complete_json` strips ```json fences and retries once with a "re-emit as strict JSON" nudge on parse failure. `LLM` (Anthropic) and `GeminiLLM` (OpenAI-compatible endpoint, stdlib only) share retries and JSON handling in `_Adapter`; `make_llm(model)` picks one by model name, and callers use it rather than a class. Gemini counts thinking in `max_tokens`, so its adapter adds `THINKING_TOKENS` to the caller's limit. To add a provider, change this file only — nothing else imports an SDK. `anthropic` is an optional extra, imported only when `LLM()` is constructed; the rest of aleph has no dependencies, and `import citefall` must stay free of side effects (no log handlers, no SDK import).
 
 ### Subject normalization ([src/citefall/normalization.py](src/citefall/normalization.py))
 Deterministic and locale-aware. The `Normalizer` protocol exposes `normalize(s: str) -> str`, which decides how subjects are stored, and `plurals(s: str) -> list[str]`, used only to widen a search (it may propose non-words, never use it to store anything); two implementations ship:
@@ -240,7 +241,7 @@ Alias merges are logged in `alias_events` and `alias_rewrites` (one row per clai
 
 ## When modifying this codebase
 - **Changing retrieval**: prefer a new `Retriever` subclass in [retrieval.py](src/citefall/retrieval.py) and a `default_retriever` tweak. `Store.search_claims` and `Store.search_claims_fts` are the existing backends; don't push ranking decisions into `query()`.
-- **Changing the LLM provider**: rewrite `src/citefall/llm.py` only. Preserve `complete`/`complete_json`.
+- **Changing the LLM provider**: change `src/citefall/llm.py` only (an `_Adapter` subclass, and its models in `make_llm` and `missing_api_key`). Preserve `complete`/`complete_json`.
 - **Changing the storage backend** (e.g. Postgres): the target is `Store`; the schema ports over. Keep `clear_cache` / cascade semantics and the two `_invalidate_cache_for_*` helpers intact.
 - **Adding an agent command**: add the handler to [agent_cli.py](src/citefall/agent_cli.py), register it inside `register_agent_commands` (it returns the set of registered command names, so the dispatcher in [cli.py](src/citefall/cli.py) picks it up without a hand-maintained list). Agent commands take `(args, store)`; API-mode ones take `(args)`. If the new command needs an LLM, add its name to the `LLM_COMMANDS` set at [cli.py:20](src/citefall/cli.py#L20).
 - **Any mutation that could make a cached view stale** must invalidate in the same transaction. For claims leaving the active set, call `self._on_claims_deactivated_tx(cx, claim_ids, cause=...)`. For other claim mutations (e.g. subject rewrites), use `_invalidate_cache_for_claims(cx, claim_ids, cause=...)` and `_mark_concepts_stale_for_claims_tx(cx, claim_ids, cause=...)` together; for concept mutations use `_invalidate_cache_for_concepts`; for a claim's conditions or its source's metadata, `_invalidate_cache_for_claims` alone; for anything that adds a contradiction or changes its status/disposition, `_invalidate_cache_for_contradiction_tx`. The existing patterns live in `supersede_claim`, `add_alias`, `remove_source`, `retract_source`, `update_concept_status`, and `contradictions.dispose`.
