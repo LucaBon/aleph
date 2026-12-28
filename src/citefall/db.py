@@ -2026,25 +2026,34 @@ class Store:
                     cx, [concept_id], cause=f"concept_{status}",
                 )
 
-    def demote_ungrounded_concept(self, concept_id: int, reason: str) -> Optional[int]:
-        """Take an ``active`` concept that failed revalidation out of use:
-        it goes ``stale``, the views citing it are dropped, the contradictions
-        it justifies reopen, and it is queued for review (reason
-        ``ungrounded``). Returns the review id, or None, changing nothing, if
-        the concept is not ``active`` any more."""
+    def record_ungrounded_concept(self, concept_id: int, reason: str) -> Optional[int]:
+        """Record that validation found a concept UNGROUNDED. A citable one is
+        queued for review (reason ``ungrounded``); the review id is returned.
+
+        An ``active`` concept, which rested on such a check, also goes
+        ``stale``: the views citing it are dropped and the contradictions it
+        justifies reopen. An ``attested`` one stays citable, since whoever
+        attested it vouched for it. Other statuses are kept, unqueued."""
         with self.tx() as cx:
-            cur = cx.execute(
-                "UPDATE concepts SET status = 'stale', validation_verdict = 'UNGROUNDED', "
-                "validation_reason = ?, last_validated_at = ? "
-                "WHERE id = ? AND status = 'active'",
+            # Writing first takes the lock, so the status read next can't change.
+            cx.execute(
+                "UPDATE concepts SET validation_verdict = 'UNGROUNDED', "
+                "validation_reason = ?, last_validated_at = ? WHERE id = ?",
                 (reason, time.time(), concept_id))
-            if cur.rowcount == 0:
+            row = cx.execute("SELECT status FROM concepts WHERE id = ?",
+                             (concept_id,)).fetchone()
+            if row is None or row["status"] not in ("active", "attested"):
                 return None
-            _invalidate_cache_for_concepts(cx, [concept_id], cause="concept_ungrounded")
-            _reopen_contradictions_for_concepts_tx(cx, [concept_id], cause="concept_ungrounded")
+            if row["status"] == "active":
+                cx.execute("UPDATE concepts SET status = 'stale' WHERE id = ?", (concept_id,))
+                _invalidate_cache_for_concepts(cx, [concept_id], cause="concept_ungrounded")
+                _reopen_contradictions_for_concepts_tx(
+                    cx, [concept_id], cause="concept_ungrounded")
+            # With the status, a decision taken while the concept was attested
+            # doesn't stand in for the review of its later demotion.
             return self._enqueue_review_tx(
                 cx, "concept", concept_id, reason="ungrounded",
-                details={"validation_reason": reason})
+                details={"validation_reason": reason, "concept_status": row["status"]})
 
     def _require_active_supports_tx(self, cx: sqlite3.Connection, concept_id: int) -> None:
         """Refuse to make a concept citable while any support claim is inactive."""

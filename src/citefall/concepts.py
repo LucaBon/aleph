@@ -223,9 +223,10 @@ def validate_concept(
     Returns (verdict, reason). Updates the concept row: verdict goes to
     validation_verdict; if GROUNDED and the concept is ``draft`` or
     ``attested``, status becomes 'active'. An ``active`` concept found
-    UNGROUNDED goes 'stale' and is queued for review
-    (``Store.demote_ungrounded_concept``); a PARTIAL verdict or an unreadable
-    reply is recorded but demotes nothing. Every other status is kept:
+    UNGROUNDED goes 'stale' and is queued for review; an ``attested`` one is
+    queued but keeps its status (``Store.record_ungrounded_concept``). A
+    PARTIAL verdict or an unreadable reply is only recorded. Every other
+    status is kept:
     stale, superseded and invalidated concepts come back only through
     ``rebuild_concept``, which makes a new row."""
     concept = store.get_concept(concept_id)
@@ -234,14 +235,7 @@ def validate_concept(
 
     supports = store.get_concept_supports(concept_id)
     if not supports:
-        if concept["status"] == "active":
-            store.demote_ungrounded_concept(concept_id, "no supporting claims")
-        else:
-            store.update_concept_status(
-                concept_id, concept["status"],
-                validation_verdict="UNGROUNDED",
-                validation_reason="no supporting claims",
-            )
+        store.record_ungrounded_concept(concept_id, "no supporting claims")
         return ("UNGROUNDED", "no supporting claims")
 
     spans_block = _build_spans_block_validate(store, supports)
@@ -271,8 +265,8 @@ def validate_concept(
         reason = f"support claims not active: {inactive}"
 
     promotable = concept["status"] in _PROMOTABLE_STATUSES
-    if verdict == "UNGROUNDED" and readable and concept["status"] == "active":
-        store.demote_ungrounded_concept(concept_id, reason)
+    if verdict == "UNGROUNDED" and readable:
+        store.record_ungrounded_concept(concept_id, reason)
         new_status = store.get_concept(concept_id)["status"]
     else:
         new_status = "active" if verdict == "GROUNDED" and promotable else concept["status"]

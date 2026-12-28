@@ -507,7 +507,8 @@ def cmd_review_resolve(args, store: Store) -> int:
     out = _review_dict(store.get_review(args.review_id))
     if args.decision == "rejected":
         out["next_step"] = _REJECT_NEXT_STEP[row["item_type"]]
-    elif row["item_type"] == "concept" and row["reason"] == "ungrounded":
+    elif (row["item_type"] == "concept" and row["reason"] == "ungrounded"
+          and store.get_concept(row["concept_id"])["status"] == "stale"):
         out["next_step"] = ("the concept stays stale: to use it again, rebuild it "
                             "(concept-rebuild), or add it anew and vouch for it "
                             "(concept-add --skip-validation, then concept-attest)")
@@ -1388,9 +1389,13 @@ def cmd_concept_validate(args, store: Store) -> int:
         "validation_verdict": verdict,
         "validation_reason": reason,
     }
-    if row["status"] == "active" and updated["status"] == "stale":
-        review = store.open_concept_review(args.concept_id, "ungrounded")
-        out["review_id"] = review["id"] if review else None
+    review = store.open_concept_review(args.concept_id, "ungrounded")
+    if verdict == "UNGROUNDED" and review is not None:
+        out["review_id"] = review["id"]
+    if verdict == "UNGROUNDED" and updated["status"] == "attested":
+        out["note"] = ("the concept stays citable: it was attested, and only a "
+                       "reviewer can overrule that")
+    elif row["status"] == "active" and updated["status"] == "stale":
         out["note"] = ("the concept can't be cited any more: views citing it were "
                        "dropped and contradictions it justified are open again")
     _ok(out)
@@ -2805,7 +2810,8 @@ def register_agent_commands(subparsers, common) -> set[str]:
 
     p = _add("concept-validate",
              help="re-run validation on a concept (LLM); an active one "
-                  "found UNGROUNDED goes stale and is queued for review")
+                  "found UNGROUNDED goes stale and is queued for review, "
+                  "an attested one is only queued")
     p.add_argument("concept_id", type=int)
     p.set_defaults(func=cmd_concept_validate)
 

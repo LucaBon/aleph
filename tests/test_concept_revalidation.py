@@ -46,7 +46,8 @@ def test_ungrounded_takes_the_concept_out_of_use_and_asks_for_review(store):
     assert (reopened["disposition"], reopened["reopened_from"]) == ("unresolved", before)
     [review] = store.list_reviews(item_type="concept")
     assert (review["concept_id"], review["reason"]) == (concept, "ungrounded")
-    assert json.loads(review["details"]) == {"validation_reason": "overreach"}
+    assert json.loads(review["details"]) == {
+        "validation_reason": "overreach", "concept_status": "active"}
     assert store.check_invariants() == []
 
     validate_concept(store, _LLM(UNGROUNDED), concept)  # already out: no second request
@@ -63,13 +64,32 @@ def test_partial_or_unreadable_replies_demote_nothing(store, reply):
     assert store.list_reviews(item_type="concept") == []
 
 
-def test_draft_and_attested_concepts_keep_their_status(store):
+def test_an_attested_concept_is_queued_but_stays_citable(store):
+    concept = add_attested_concept(store, add_claim(store, "90% capacity"))
+    store.cache_view("q", f"It varies [concept:{concept}].", [], [concept])
+    validate_concept(store, _LLM(UNGROUNDED), concept)
+    row = store.get_concept(concept)
+    assert (row["status"], row["validation_verdict"]) == ("attested", "UNGROUNDED")
+    assert store.conn.execute("SELECT COUNT(*) FROM view_cache").fetchone()[0] == 1
+    [review] = store.list_reviews(item_type="concept")
+    assert (review["concept_id"], review["reason"]) == (concept, "ungrounded")
+
+    # The reviewer sides with the attestation: the same finding isn't asked again...
+    store.resolve_review(review["id"], "accepted", resolved_by="luca")
+    validate_concept(store, _LLM(UNGROUNDED), concept)
+    assert store.list_reviews(item_type="concept") == []
+    # ...but a demotion later on is another matter.
+    validate_concept(store, _LLM({"verdict": "GROUNDED", "reason": "ok"}), concept)
+    validate_concept(store, _LLM(UNGROUNDED), concept)
+    assert store.get_concept(concept)["status"] == "stale"
+    assert len(store.list_reviews(item_type="concept")) == 1
+
+
+def test_a_draft_is_neither_changed_nor_queued(store):
     a = add_claim(store, "90% capacity")
-    attested = add_attested_concept(store, a)
     draft = store.add_concept("battery", "s", "summary", 0.7, [(a, "premise")])
-    for concept, status in ((attested, "attested"), (draft, "draft")):
-        validate_concept(store, _LLM(UNGROUNDED), concept)
-        assert store.get_concept(concept)["status"] == status
+    validate_concept(store, _LLM(UNGROUNDED), draft)
+    assert store.get_concept(draft)["status"] == "draft"
     assert store.list_reviews(item_type="concept") == []
 
 
@@ -83,3 +103,14 @@ def test_cli_names_the_review_and_what_accepting_it_leaves_to_do(store, cli, tmp
                          "--decision", "accepted", "--by", "luca")
     assert code == 0 and "concept-rebuild" in resolved["next_step"]
     assert store.get_concept(concept)["status"] == "stale"
+
+
+def test_cli_on_an_attested_concept(store, cli, tmp_path):
+    concept = add_attested_concept(store, add_claim(store, "90% capacity"))
+    fixtures = tmp_path / "f.json"
+    fixtures.write_text(json.dumps([{"match": {"default": True}, "response": UNGROUNDED}]))
+    _, data = cli("concept-validate", concept, "--mock-llm", fixtures)
+    assert data["status"] == "attested" and "stays citable" in data["note"]
+    _, resolved = cli("review-resolve", data["review_id"],
+                      "--decision", "accepted", "--by", "luca")
+    assert "next_step" not in resolved  # already in use: nothing to restore

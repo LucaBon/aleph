@@ -192,9 +192,11 @@ class CascadeMachine(RuleBasedStateMachine):
     @rule(data=st.data(), verdict=st.sampled_from(["GROUNDED", "UNGROUNDED"]))
     def validate_concept(self, data, verdict):
         cid = data.draw(st.sampled_from(self._ids("SELECT id FROM concepts")))
-        was_active = self.store.get_concept(cid)["status"] == "active"
+        before = self.store.get_concept(cid)["status"]
         validate_concept(self.store, _VerdictLLM(verdict), cid)
-        if was_active and verdict == "UNGROUNDED":
+        if before == "attested" and verdict == "UNGROUNDED":
+            assert self.store.get_concept(cid)["status"] == "attested"
+        if before == "active" and verdict == "UNGROUNDED":
             assert self.store.get_concept(cid)["status"] == "stale"
             assert self.store.open_concept_review(cid, "ungrounded") is not None
 
