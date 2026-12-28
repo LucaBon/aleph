@@ -416,6 +416,22 @@ def view_cache_key(question: str, context: Optional[dict] = None) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def check_confidence(value: float) -> float:
+    """``value`` as stored, or :class:`InvalidConfidence` unless in 0-1."""
+    if not 0 <= value <= 1:  # NaN included
+        raise InvalidConfidence(value)
+    return value
+
+
+# An open contradiction is a live conflict only while both sides are active.
+# The row stays open, so it counts again if the inactive side comes back
+# (source-unretract, or a revived supersession).
+_OPEN_SQL = (
+    "status = 'open' AND NOT EXISTS (SELECT 1 FROM claims c "
+    "WHERE c.id IN (claim_a_id, claim_b_id) AND c.status != 'active')"
+)
+
+
 def _statuses_sql(include_retracted: bool) -> str:
     """Claim statuses a search returns, as a SQL IN-list literal."""
     return "'active', 'retracted'" if include_retracted else "'active'"
@@ -923,7 +939,7 @@ class Store:
 
         ``locale`` configures subject/predicate normalization. If the store
         already has a configured locale, passing a different value raises
-        :class:`ValueError` — switching locales mid-corpus would strand
+        :class:`InvalidLocale` — switching locales mid-corpus would strand
         existing aliases (their keys are stored normalized under the old
         rules). Use ``config-set locale`` to change it deliberately.
 
@@ -968,7 +984,7 @@ class Store:
                 self.set_config("locale", self._locale)
         else:
             if existing is not None and existing != requested:
-                raise ValueError(
+                raise InvalidLocale(
                     f"store locale is {existing!r}; refusing to switch to "
                     f"{requested!r} implicitly (use config-set to change)"
                 )
@@ -1413,7 +1429,8 @@ class Store:
 
         The span must select non-blank text of the source: raises
         :class:`SourceNotFound` or :class:`InvalidSpan` otherwise. A retracted
-        source is refused with :class:`SourceRetracted`.
+        source is refused with :class:`SourceRetracted`, a ``confidence``
+        outside 0-1 with :class:`InvalidConfidence`.
 
         Cached views stay: a new claim takes no support away from them. They
         may no longer be complete, so ``ingest`` and ``claim-add``, which feed
@@ -1430,6 +1447,7 @@ class Store:
             raise SourceNotFound(source_id)
         if self.is_source_retracted(source_id):
             raise SourceRetracted(source_id)
+        check_confidence(confidence)
         content = src["content"]
         if not (0 <= span_start < span_end <= len(content)
                 and content[span_start:span_end].strip()):
@@ -1885,6 +1903,7 @@ class Store:
         """Insert a concept with its support rows in one transaction.
         Returns the new concept id. Does NOT run validation -- caller (WS-A)
         decides when to validate and transition from draft -> active."""
+        check_confidence(confidence)
         with self.tx() as cx:
             cur = cx.execute(
                 "INSERT INTO concepts "
@@ -2034,7 +2053,7 @@ class Store:
     ) -> None:
         """Upsert a claim_conditions row. A changed link drops the views citing
         the claim: they state it without (or with the old) condition."""
-        new = (kind, 1 if explicit else 0, confidence)
+        new = (kind, 1 if explicit else 0, check_confidence(confidence))
         with self.tx() as cx:
             old = cx.execute(
                 "SELECT kind, explicit, confidence FROM claim_conditions "
@@ -2589,6 +2608,7 @@ class Store:
             raise ValueError(
                 f"assigned_by must be agent|llm|human, got {assigned_by!r}"
             )
+        check_confidence(confidence)
         if not self.get_predicate_sense(sense_id):
             raise ValueError(f"sense_id {sense_id} does not exist")
         if not self.get_claim(claim_id):

@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .db import Store
+from .db import Store, check_confidence
 from .llm import LLM
 from .log import log
 
@@ -174,7 +174,11 @@ def derive_concepts(
         itype = item.get("inference_type", "summary")
         if itype not in ("summary", "generalization", "synthesis"):
             itype = "summary"
-        conf = float(item.get("confidence", 0.7))
+        try:
+            conf = check_confidence(float(item.get("confidence", 0.7)))
+        except (TypeError, ValueError):
+            log("concept_proposal_dropped", level="warning", reason="invalid_confidence")
+            continue
         supports = []
         seen_cids: set[int] = set()
         for s in item.get("supports", []):
@@ -325,7 +329,11 @@ def rebuild_concept(
         itype = item.get("inference_type", "summary")
         if itype not in ("summary", "generalization", "synthesis"):
             itype = "summary"
-        conf = float(item.get("confidence", 0.7))
+        try:
+            conf = check_confidence(float(item.get("confidence", 0.7)))
+        except (TypeError, ValueError):
+            log("concept_proposal_dropped", level="warning", reason="invalid_confidence")
+            continue
         sups = []
         seen_cids: set[int] = set()
         for s in item.get("supports", []):

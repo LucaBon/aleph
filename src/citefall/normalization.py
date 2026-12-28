@@ -22,6 +22,8 @@ from __future__ import annotations
 import re
 from typing import Protocol
 
+from .errors import InvalidLocale
+
 
 class Normalizer(Protocol):
     """The one method every normalizer must implement."""
@@ -174,10 +176,10 @@ NORMALIZERS: dict[str, type] = {
 
 def get_normalizer(locale: str) -> Normalizer:
     """Return the normalizer instance for ``locale``. Raises
-    :class:`ValueError` with the list of known locales if unknown."""
+    :class:`InvalidLocale` (a ``ValueError``) with the list of known locales if unknown."""
     cls = NORMALIZERS.get(locale)
     if cls is None:
-        raise ValueError(
+        raise InvalidLocale(
             f"unknown locale {locale!r}; known: {sorted(NORMALIZERS)}"
         )
     return cls()

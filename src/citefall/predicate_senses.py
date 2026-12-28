@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from .db import Store
+from .db import Store, check_confidence
 from .llm import LLM
 from .log import log
 
@@ -120,7 +120,10 @@ def infer_sense(
     if not isinstance(result, dict):
         return None
     raw_id = result.get("sense_id")
-    confidence = float(result.get("confidence", 0.0) or 0.0)
+    try:
+        confidence = check_confidence(float(result.get("confidence", 0.0) or 0.0))
+    except (TypeError, ValueError):
+        return None
     rationale = str(result.get("rationale", "")).strip()
     sense_id: Optional[int]
     if raw_id is None:

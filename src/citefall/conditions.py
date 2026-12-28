@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from .db import Store
+from .db import Store, check_confidence
 from .llm import LLM
 from .log import log
 
@@ -115,7 +115,7 @@ def extract_scope_from_source(
             obj = str(item["object"]).strip()
             span = str(item.get("span", "")).strip()
             kind = str(item.get("kind", "")).strip()
-            conf = float(item.get("confidence", 0.7))
+            conf = check_confidence(float(item.get("confidence", 0.7)))
         except (KeyError, TypeError, ValueError):
             continue
         if not (subj and pred and obj and span):

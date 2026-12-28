@@ -32,6 +32,17 @@ def _err(code: str, message: str, **details) -> None:
     print(json.dumps({"ok": False, "error": err}, ensure_ascii=False, default=str))
 
 
+def _parse_claim_ids(raw: str) -> Optional[list[int]]:
+    """Comma-separated claim ids; None (after emitting the error) if any isn't
+    an integer."""
+    try:
+        return [int(x) for x in raw.split(",") if x.strip()]
+    except ValueError:
+        _err("invalid_claim_ids", "claim ids must be comma-separated integers",
+             claim_ids=raw)
+        return None
+
+
 def _parse_id_tag_pairs(
     raw: str, *, default_tag: Optional[str] = None,
 ) -> list[tuple[int, str]]:
@@ -414,11 +425,8 @@ def cmd_counter_evidence(args, store: Store) -> int:
     claims an answer cites, the uncited sides of their live conflicts."""
     from .query import counter_evidence, parse_context
 
-    try:
-        ids = [int(x) for x in args.claim_ids.split(",") if x.strip()]
-    except ValueError:
-        _err("invalid_claim_ids", "--claim-ids must be comma-separated integers",
-             claim_ids=args.claim_ids)
+    ids = _parse_claim_ids(args.claim_ids)
+    if ids is None:
         return 1
     ctx = parse_context(args.context)
     _ok({"claim_ids": ids, "counter_evidence": counter_evidence(store, ids, ctx)})
@@ -944,10 +952,13 @@ def cmd_view_cache(args, store: Store) -> int:
     from .verifier import SUPPORTED, UNSUPPORTED, default_entailer
     from .views import check_view, verification_record
 
+    declared = _parse_claim_ids(args.claim_ids)
+    if declared is None:
+        return 1
     refs = _parse_citations(args.response)
     # The text decides what the view depends on: an ID left out of --claim-ids
     # would otherwise survive that claim's retraction.
-    claim_ids = sorted({int(x) for x in args.claim_ids.split(",") if x.strip()}
+    claim_ids = sorted(set(declared)
                        | {i for kind, i in refs if kind == "claim"})
     concept_ids = sorted({i for kind, i in refs if kind == "concept"})
     if not refs:
@@ -1123,6 +1134,13 @@ def cmd_concept_add(args, store: Store) -> int:
             )
             return 1
 
+    ids = [cid for cid, _role in support_pairs]
+    repeated = sorted({cid for cid in ids if ids.count(cid) > 1})
+    if repeated:
+        _err("invalid_support", "a claim can support a concept only once",
+             repeated_claim_ids=repeated)
+        return 1
+
     # V1 constraint: concepts cannot cite other concepts. Each support id
     # must be a CLAIM (not a concept). We check by verifying get_claim returns
     # a row.
@@ -1132,6 +1150,14 @@ def cmd_concept_add(args, store: Store) -> int:
                  f"id {cid} is not a claim (concepts cannot support concepts in v1)",
                  support_id=cid)
             return 1
+
+    # Before writing: without an LLM the command fails, and must leave nothing.
+    llm = None
+    if not args.skip_validation:
+        llm, err = _get_llm_for_agent(args)
+        if err is not None:
+            _err("missing_api_key", "ANTHROPIC_API_KEY not set")
+            return 2
 
     concept_id = store.add_concept(
         subject=store.resolve_subject(args.subject),
@@ -1146,11 +1172,7 @@ def cmd_concept_add(args, store: Store) -> int:
     reason = None
     status = "draft"
 
-    if not args.skip_validation:
-        llm, err = _get_llm_for_agent(args)
-        if err is not None:
-            _err("missing_api_key", "ANTHROPIC_API_KEY not set")
-            return 2
+    if llm is not None:
         from .concepts import validate_concept
         verdict, reason = validate_concept(store, llm, concept_id)
         row = store.get_concept(concept_id)
@@ -1185,7 +1207,9 @@ def cmd_concept_derive(args, store: Store) -> int:
 
     claim_ids = None
     if args.claims:
-        claim_ids = [int(x) for x in args.claims.split(",") if x.strip()]
+        claim_ids = _parse_claim_ids(args.claims)
+        if claim_ids is None:
+            return 1
 
     from .concepts import derive_concepts
     new_ids = derive_concepts(
@@ -2340,7 +2364,7 @@ def cmd_report_agent(args, store: Store) -> int:
         except (json.JSONDecodeError, TypeError):
             continue
         at = m.get("authority_type")
-        if at:
+        if isinstance(at, str) and at:
             authority_types[at] = authority_types.get(at, 0) + 1
 
     # Claim counts by subject (top 20), by status
