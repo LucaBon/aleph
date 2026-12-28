@@ -80,7 +80,7 @@ class FidelityIssue:
     kind: str      # number | date | unit | negation | entity
     value: str
     message: str
-    direction: str | None = None  # negation only: added | dropped
+    direction: str | None = None  # negation: added | dropped; number: sign
 
     def to_dict(self) -> dict:
         d = {"kind": self.kind, "value": self.value, "message": self.message}
@@ -125,8 +125,11 @@ _UNITS = {
     "week": "week", "weeks": "week", "settimane": "week",
     "month": "month", "months": "month", "mesi": "month", "mese": "month",
     "year": "year", "years": "year", "anni": "year", "anno": "year",
-    "usd": "usd", "eur": "eur", "euro": "eur",
+    "usd": "usd", "$": "usd", "dollar": "usd", "dollars": "usd", "dollari": "usd",
+    "eur": "eur", "€": "eur", "euro": "eur", "euros": "eur", "£": "gbp",
 }
+# "pounds" is a weight or a currency.
+_SAME_UNIT = {frozenset({"lb", "gbp"})}
 _UNIT_ALT = "|".join(re.escape(u) for u in sorted(_UNITS, key=len, reverse=True))
 # Scale words multiply the number: "5 million" is 5000000, not 5.
 _SCALES = {
@@ -142,6 +145,12 @@ _NUMBER = re.compile(
     r"(?:\s?(" + _UNIT_ALT + r")(?![\w]))?",
     re.IGNORECASE,
 )
+# What may stand right before a number: a minus sign ("-5", "-$5", "$-5") and
+# a currency symbol. A dash after a word or a number is a hyphen or a range
+# ("GPT-4", "5-10", "5 -10"), and so is one followed by a space.
+_SIGN_AND_CURRENCY = re.compile(
+    r"(?P<sign>(?:(?<=[\s(\[=:<>~≈\"'“‘,;])|(?<![\s\S]))(?<!\d\s)[-−–])?"
+    r"(?P<currency>[$€£]\s?)?(?P<inner>(?<=[$€£])[-−–])?$")
 # Tokens mixing letters and digits (v2, GPT-4, B2B) are identifiers.
 _IDENTIFIER = re.compile(r"\b(?=\w*[A-Za-z])(?=\w*\d)[\w]+(?:-\w+)*\b")
 
@@ -223,8 +232,23 @@ def _numbers(text: str) -> list[tuple[str, set[str], str | None]]:
         scale = _SCALES[m[2].lower()] if m[2] else 1
         unit = _UNITS.get(m[3].lower()) if m[3] else None
         written = m[1] + (f" {m[2]}" if m[2] else "")
-        out.append((written, _number_values(m[1], scale), unit))
+        values = _number_values(m[1], scale)
+        before = _SIGN_AND_CURRENCY.search(text, max(0, m.start() - 6), m.start())
+        if before["currency"]:
+            unit = _UNITS[before["currency"].strip()]
+        if before["sign"] or before["inner"]:
+            written = "-" + written
+            values = {v if v == "0" else "-" + v for v in values}
+        out.append((written, values, unit))
     return out
+
+
+def _unit_matches(unit: str, found: set) -> bool:
+    return unit in found or any(frozenset({unit, u}) in _SAME_UNIT for u in found)
+
+
+def _opposite(value: str) -> str:
+    return value[1:] if value.startswith("-") else "-" + value
 
 
 def _is_negation(token: str) -> bool:
@@ -307,10 +331,14 @@ def check_fidelity(claim: str, span: str, context: str = "") -> list[FidelityIss
             ev_units.setdefault(v, set()).add(unit)
     for raw, values, unit in _numbers(claim_rest):
         found = set().union(*(ev_units.get(v, set()) for v in values))
-        if not any(v in ev_units for v in values):
+        if any(_opposite(v) in ev_units for v in values) and not found:
+            issues.append(FidelityIssue(
+                "number", raw, f"{raw} appears with the opposite sign in the source",
+                "sign"))
+        elif not found:
             kind = "date" if _is_year(raw) else "number"
             issues.append(FidelityIssue(kind, raw, f"{raw} not found in span or context"))
-        elif unit is not None and None not in found and unit not in found:
+        elif unit is not None and None not in found and not _unit_matches(unit, found):
             issues.append(FidelityIssue(
                 "unit", f"{raw} {unit}",
                 f"{raw} appears with unit {sorted(u for u in found if u)} in the "
