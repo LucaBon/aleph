@@ -332,6 +332,60 @@ class AliasMachine(RuleBasedStateMachine):
 TestAliases = AliasMachine.TestCase
 
 
+class PredicateAliasMachine(RuleBasedStateMachine):
+    """Predicate aliases in two domains and in the "*" fallback, added and removed."""
+
+    PREDICATES = ["hold", "contain", "carry", "bear"]
+    DOMAINS = ["legal", "scientific", None]  # None: a source without metadata
+
+    def __init__(self):
+        super().__init__()
+        self.store = Store(":memory:")
+        self.claims = {}
+        for domain in self.DOMAINS:
+            sid = self.store.add_source(f"{domain}.txt", f"content {domain}")
+            if domain:
+                self.store.set_source_metadata(sid, domain, {})
+            for predicate in self.PREDICATES:
+                cid = self.store.add_claim(sid, "pack", predicate, "content", 0, 7, 0.8)
+                self.claims[cid] = domain
+
+    def teardown(self):
+        self.store.close()
+
+    @rule(domain=st.sampled_from(["legal", "scientific", "*"]),
+          a=st.sampled_from(PREDICATES), b=st.sampled_from(PREDICATES))
+    def add_alias(self, domain, a, b):
+        self.store.add_predicate_alias(domain, a, b)
+
+    @rule(domain=st.sampled_from(["legal", "scientific", "*"]), a=st.sampled_from(PREDICATES))
+    def remove_alias(self, domain, a):
+        self.store.remove_predicate_alias(domain, a)
+
+    @invariant()
+    def no_chain_is_a_cycle(self):
+        rows = self.store.list_predicate_aliases()
+        for domain in self.DOMAINS:
+            step = {r["alias_from"]: r["canonical_to"] for r in rows if r["domain"] == "*"}
+            step.update({r["alias_from"]: r["canonical_to"] for r in rows
+                         if r["domain"] == domain})
+            for predicate in self.PREDICATES:
+                seen = []
+                while predicate in step:
+                    assert predicate not in seen, (domain, seen)
+                    seen.append(predicate)
+                    predicate = step[predicate]
+
+    @invariant()
+    def no_claim_sits_under_an_alias(self):
+        for cid, domain in self.claims.items():
+            predicate = self.store.get_claim(cid)["predicate"]
+            assert self.store.resolve_predicate(predicate, domain=domain) == predicate
+
+
+TestPredicateAliases = PredicateAliasMachine.TestCase
+
+
 # ---------- targeted scenarios ----------
 #
 # Deep states the random walk reaches rarely. Each one is a leakage channel:
@@ -460,6 +514,79 @@ def test_predicate_alias_rewrites_claims_to_end_of_chain(store):
     store.add_predicate_alias("*", "holds", "contains")
     store.add_predicate_alias("*", "has", "holds")  # has -> holds -> contains
     assert store.get_claim(cid)["predicate"] == store.normalize_subject("contains")
+
+
+LONG_CHAIN = [f"part {c}" for c in "abcdefghijklmno"]
+
+
+def _long_predicate_chain(store, domains, backwards=False):
+    """part a -> part b -> ... -> part o, the aliases taking ``domains`` in turn."""
+    links = [(domains[i % len(domains)], a, b)
+             for i, (a, b) in enumerate(zip(LONG_CHAIN, LONG_CHAIN[1:]))]
+    for domain, a, b in reversed(links) if backwards else links:
+        store.add_predicate_alias(domain, a, b)
+
+
+# In the last case the chain goes back and forth between "legal" and the "*" fallback.
+each_scope = pytest.mark.parametrize("domains", [["*"], ["legal"], ["legal", "*"]])
+
+
+@each_scope
+@pytest.mark.parametrize("backwards", [False, True])
+def test_long_predicate_chains_are_followed_to_the_end(store, domains, backwards):
+    sid = store.add_source("a.txt", "the pack holds 75 kWh")
+    store.set_source_metadata(sid, "legal", {})
+    claim = store.add_claim(sid, "pack", LONG_CHAIN[0], "75 kWh", 15, 21, 0.8)
+    _long_predicate_chain(store, domains, backwards)
+    assert (store.get_claim(claim)["predicate"],
+            store.resolve_predicate(LONG_CHAIN[0], domain="legal")) == (LONG_CHAIN[-1],) * 2
+
+
+@each_scope
+def test_long_predicate_chains_cannot_be_closed_into_a_cycle(store, domains):
+    _long_predicate_chain(store, domains)
+    closing = store.add_predicate_alias("legal", LONG_CHAIN[-1], LONG_CHAIN[0])
+    assert closing.get("note") == "would-create-cycle"
+
+
+def test_wildcard_predicate_alias_cannot_close_a_cycle_inside_a_domain(store, cli):
+    store.add_predicate_alias("legal", "b", "a")
+    code, error = cli("predicate-alias-add", "--domain", "*", "a", "b")
+    assert (code, error["code"], error["details"]["cycle_domain"]) == (
+        1, "alias_would_create_cycle", "legal")
+    assert len(store.list_predicate_aliases()) == 1
+
+
+def test_wildcard_predicate_alias_is_fine_where_the_domain_overrides_it(store):
+    store.add_predicate_alias("legal", "a", "c")
+    store.add_predicate_alias("legal", "b", "a")  # legal: b -> a -> c
+    assert "note" not in store.add_predicate_alias("*", "a", "b")
+    assert store.resolve_predicate("a", domain="legal") == "c"
+
+
+def test_removing_a_predicate_alias_cannot_uncover_a_cycle(store, cli):
+    store.add_predicate_alias("legal", "b", "c")
+    store.add_predicate_alias("*", "b", "a")
+    store.add_predicate_alias("legal", "a", "b")  # legal: a -> b -> c
+    code, error = cli("predicate-alias-remove", "--domain", "legal", "b")
+    assert (code, error["code"]) == (1, "alias_would_create_cycle")
+    assert store.resolve_predicate("a", domain="legal") == "c"
+    for domain, alias in (("*", "b"), ("legal", "b")):
+        assert store.remove_predicate_alias(domain, alias) == {"removed": True}
+
+
+@pytest.mark.parametrize("legal_alias", [("a", "c"), ("b", "c")])
+def test_wildcard_predicate_alias_rewrites_claims_as_their_domain_resolves(store, legal_alias):
+    claims = {}
+    store.add_predicate_alias("legal", *legal_alias)
+    for domain in ("legal", "scientific", None):
+        sid = store.add_source(f"{domain}.txt", f"text {domain}")
+        if domain:
+            store.set_source_metadata(sid, domain, {})
+        claims[domain] = store.add_claim(sid, "pack", "a", "text", 0, 4, 0.8)
+    assert store.add_predicate_alias("*", "a", "b")["claims_rewritten"] == 3
+    assert {d: store.get_claim(c)["predicate"] for d, c in claims.items()} == {
+        "legal": "c", "scientific": "b", None: "b"}
 
 
 def test_redisposing_replicate_never_compounds_confidence(store):

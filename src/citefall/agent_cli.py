@@ -2164,7 +2164,7 @@ def cmd_predicate_alias_add(args, store: Store) -> int:
         return 1
     if result.get("note") == "would-create-cycle":
         _err("alias_would_create_cycle",
-             "alias would create a resolution cycle in this domain",
+             "alias would create a resolution cycle in the domain named in cycle_domain",
              **{k: v for k, v in result.items() if k != "note"})
         return 1
     _ok(result)
@@ -2189,6 +2189,12 @@ def cmd_predicate_alias_list(args, store: Store) -> int:
 
 def cmd_predicate_alias_remove(args, store: Store) -> int:
     result = store.remove_predicate_alias(args.domain, args.from_predicate)
+    if result.get("note") == "would-create-cycle":
+        _err("alias_would_create_cycle",
+             "without this alias the domain falls back to the '*' alias, which "
+             "would close a resolution cycle; remove the '*' alias first",
+             **{k: v for k, v in result.items() if k not in ("note", "removed")})
+        return 1
     _ok(result)
     return 0
 
