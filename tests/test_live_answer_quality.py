@@ -9,7 +9,7 @@ import pytest
 
 from citefall.db import Store
 from citefall.fidelity import headings, passage
-from citefall.ingest import _locate_joined_quote
+from citefall.ingest import _locate_joined_quote, ingest_file
 from citefall.query import _parse_citations, _split_answer, query
 from citefall.retrieval import FTSRetriever, HeadingRetriever, KeywordRetriever, default_retriever
 from citefall.verifier import LayeredVerifier, baseline_verdict
@@ -170,9 +170,16 @@ LEAD = "A fee of 15% applies if the item is returned:\n\n"
 
 @pytest.mark.parametrize("quote,span", [
     (LEAD + "2) after 30 days", "2) after 30 days"),
-    (LEAD + "1) [...] without the receipt", "without the receipt"),
-    ("The fee is 40%, if the item is [...] lost by the buyer", "lost by the buyer"),
-    ("The fee is 40%, if the item is … lost by the buyer.", "lost by the buyer."),
+    # what the quote skips stays in the span
+    (LEAD + "1) [...] without the receipt",
+     "1) without its box or manual, or\n   without the receipt"),
+    (LEAD + "without the receipt", "1) without its box or manual, or\n   without the receipt"),
+    ("The fee is 40%, if the item is [...] lost by the buyer",
+     "The fee is 40%, if the item is damaged, used, or lost by the buyer"),
+    ("if the item is … lost by the buyer.", "if the item is damaged, used, or lost by the buyer."),
+    # the introduction quoted only in part
+    ("A fee of 15% applies [...] by courier", None),
+    ("if the item is returned:\n2) after 30 days", None),
     # not one statement, or not what the source says
     (LEAD + "[...] lost by the buyer", None),
     ("The fee is 40%, if [...] by courier", None),
@@ -182,9 +189,40 @@ LEAD = "A fee of 15% applies if the item is returned:\n\n"
     ("lost by the buyer [...] The fee is 40%", None),
     ("by plane", None), ("[...]", None), ("A fee: [...] .", None),
 ])
-def test_joined_quote_is_anchored_to_the_item(quote, span):
+def test_joined_quote(quote, span):
     at = _locate_joined_quote(POLICY, quote, 0, len(POLICY))
     assert (POLICY[slice(*at)] if at else None) == span
+
+
+NOT_ALLOWED = "The following is not allowed:\n- smoking indoors\n- pets"
+
+
+@pytest.mark.parametrize("text,quote,obj,stored", [
+    ("Members are not, in any case, entitled to a refund.",
+     "Members are [...] entitled to a refund", "entitled to a refund", True),
+    ("I soci non hanno, salvo eccezioni, diritto al rimborso.",
+     "I soci [...] diritto al rimborso", "diritto al rimborso", True),
+    ("Allowed on site:\n- never, under any rule, smoking", "Allowed on site:\n[...] smoking",
+     "smoking", True),
+    (NOT_ALLOWED, "The following is not allowed:\nsmoking indoors", "smoking indoors", True),
+    (NOT_ALLOWED, "smoking indoors", "smoking indoors", True),  # an ordinary quote
+    (NOT_ALLOWED, "The following [...] smoking indoors", "smoking indoors", False),
+    (NOT_ALLOWED, "allowed:\nsmoking indoors", "smoking indoors", False),
+])
+def test_a_negation_the_quote_or_the_claim_drops_is_flagged(
+        store, tmp_path, text, quote, obj, stored):
+    class Extractor(FakeLLM):
+        def complete_json(self, system, user, max_tokens=4096):
+            return [{"subject": "x", "predicate": "is", "object": obj, "span": quote,
+                     "confidence": 0.9}]
+
+    path = tmp_path / "s.txt"
+    path.write_text(text, encoding="utf-8")
+    r = ingest_file(store, Extractor(), path)
+    assert (r["claims_added"], r["claims_dropped_ungrounded"]) == ((1, 0) if stored else (0, 1))
+    if stored:
+        assert r["claims_flagged_fidelity"] == 1
+        assert [i.direction for i in store.check_claim_fidelity(1)] == ["dropped"]
 
 
 # ---------- retrieval by heading ----------

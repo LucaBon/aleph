@@ -1481,11 +1481,10 @@ class Store:
                 and content[span_start:span_end].strip()):
             raise InvalidSpan(source_id, span_start, span_end, len(content))
         c_start, c_end = context_window(content, span_start, span_end)
+        where = passage(content, span_start, span_end, (c_start, c_end))
         issues = check_fidelity(
             _fidelity_text(proposition, predicate, object_),
-            content[span_start:span_end],
-            passage(content, span_start, span_end, (c_start, c_end)).context,
-        )
+            where.span, where.context, where.lead_in)
         with self.tx() as cx:
             cur = cx.execute(
                 """
@@ -1557,9 +1556,10 @@ class Store:
         row = self.get_claim(claim_id)
         if row is None:
             raise LookupError(f"no claim with id {claim_id}")
+        where = self.get_passage(claim_id)
         return check_fidelity(
             _fidelity_text(row["proposition"], row["predicate"], row["object"]),
-            self.get_span_text(claim_id) or "", self.get_passage(claim_id).context)
+            where.span, where.context, where.lead_in)
 
     # ---------- review queue ----------
 

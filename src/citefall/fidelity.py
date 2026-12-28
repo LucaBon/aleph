@@ -186,6 +186,7 @@ class Passage:
     lead_in: str    # what introduces the list the span is an item of
     sentence: str   # the sentence or list item around the span
     window: str     # the neighbouring sentences too (context_window)
+    sentence_start: int  # offset of ``sentence``
 
     @property
     def statement(self) -> str:
@@ -212,8 +213,10 @@ def passage(text: str, start: int, end: int,
         s_lo, s_hi = min(start, max(s_lo, item[0])), max(end, min(s_hi, item[1]))
     if lead_in and lead_in in text[s_lo:s_hi]:
         lead_in = ""
+    while s_lo < start and text[s_lo].isspace():
+        s_lo += 1
     return Passage(text[start:end], headings(text, start), lead_in,
-                   text[s_lo:s_hi].strip(), text[min(lo, s_lo):max(hi, s_hi)])
+                   text[s_lo:s_hi].strip(), text[min(lo, s_lo):max(hi, s_hi)], s_lo)
 
 
 # ---------- fidelity ----------
@@ -447,10 +450,15 @@ def _is_year(raw: str) -> bool:
     return raw.isdigit() and len(raw) == 4 and 1000 <= int(raw) <= 2099
 
 
-def check_fidelity(claim: str, span: str, context: str = "") -> list[FidelityIssue]:
+def check_fidelity(
+    claim: str, span: str, context: str = "", lead_in: str = "",
+) -> list[FidelityIssue]:
     """Issues where ``claim`` states something ``span`` + ``context`` do not.
 
     ``claim`` is the claim's proposition, or its triple rendered as text.
+    ``lead_in`` introduces the list the span is an item of: a negation in it
+    ("The following is not allowed:") negates the item, so a claim that drops
+    it is flagged as if the span itself were negated.
     """
     issues: list[FidelityIssue] = []
     evidence = f"{span}\n{context}" if context else span
@@ -501,9 +509,9 @@ def check_fidelity(claim: str, span: str, context: str = "") -> list[FidelityIss
         issues.append(FidelityIssue(
             "negation", unmatched[0] if unmatched else _NEGATION.search(claim)[0],
             "claim negates something the span and context don't", "added"))
-    elif not claim_neg and _NEGATION.search(span):
+    elif not claim_neg and (dropped := _NEGATION.search(f"{lead_in}\n{span}")):
         issues.append(FidelityIssue(
-            "negation", _NEGATION.search(span)[0],
+            "negation", dropped[0],
             "span is negated but the claim is not", "dropped"))
 
     seen: set[str] = set()

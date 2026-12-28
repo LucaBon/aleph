@@ -112,16 +112,16 @@ _ELLIPSIS = re.compile(r"\s*(?:\[\s*(?:\.{3}|…)\s*\]|\(\s*(?:\.{3}|…)\s*\)|\
 
 
 def _locate_joined_quote(text: str, quote: str, lo: int, hi: int) -> Optional[tuple[int, int]]:
-    """Offsets in ``text[lo:hi]`` for a quote that joins a fragment to the text
-    it depends on, skipping what is in between: a list's introduction and one
-    of its items ("Members get: 3) a discount"), or the start and a later part
-    of one sentence ("Members get [...] a discount").
+    """Offsets in ``text[lo:hi]`` for a quote that joins pieces of one
+    statement: a list's introduction and one of its items ("Members get: 3) a
+    discount"), or parts of a sentence ("Members get [...] a discount").
 
-    Such a quote isn't in the source as it stands, but the fragment is. The
-    fragment is taken as the span, only if every piece quoted is, verbatim and
-    in order, in the statement the span belongs to
-    (:class:`~citefall.fidelity.Passage`). That is where whoever checks the
-    claim will read the rest."""
+    Every piece must be there verbatim and in order. The span is contiguous
+    and keeps whatever the quote skipped, which may reverse it ("Members are
+    [...] entitled" can hide a "not"): in a sentence it runs from the first
+    piece to the last, in a list from the start of the item. The introduction
+    must be quoted whole; it stays out of the span, and the fidelity checker
+    reads it from the :class:`~citefall.fidelity.Passage`."""
     pieces = [p.strip() for p in _ELLIPSIS.split(quote) if p.strip()]
     if len(pieces) == 1:  # a list's introduction, then the item
         head, colon, tail = quote.rpartition(":\n")
@@ -129,24 +129,30 @@ def _locate_joined_quote(text: str, quote: str, lo: int, hi: int) -> Optional[tu
     if len(pieces) < 2 or not re.search(r"\w", pieces[-1]):
         return None
 
-    def flat(s: str) -> str:
-        return re.sub(r"\s+", " ", s).strip()
+    def verbatim(s: str) -> str:
+        return r"\s+".join(map(re.escape, s.split()))
 
-    start = text.find(pieces[-1], lo, hi)
-    while start >= 0:
-        end = start + len(pieces[-1])
-        p = passage(text, start, end)
-        whole, at = flat(f"{p.lead_in}\n{p.sentence}"), 0
-        for piece in map(flat, pieces):
-            at = whole.find(piece, at)
-            if at < 0:
+    for last in re.finditer(verbatim(pieces[-1]), text[lo:hi]):
+        p = passage(text, lo + last.start(), lo + last.end())
+        start, rest = p.sentence_start, pieces[:-1]
+        if p.lead_in:
+            intro = re.match(verbatim(p.lead_in) + r"\s*", rest[0])
+            if not intro:
+                continue
+            rest = [t for t in (rest[0][intro.end():], *rest[1:]) if t]
+        at, first = start, None
+        for piece in rest:
+            m = re.compile(verbatim(piece)).search(text, at, lo + last.start())
+            if m is None:
                 break
-            at += len(piece)
+            first, at = m.start() if first is None else first, m.end()
         else:
+            span = (start if p.lead_in else first), lo + last.end()
+            if span[0] is None or span[0] < lo:
+                continue
             log("span_joined_quote", level="debug", span_preview=quote[:80],
-                recovered_start=start, recovered_end=end)
-            return start, end
-        start = text.find(pieces[-1], start + 1, hi)
+                recovered_start=span[0], recovered_end=span[1])
+            return span
     return None
 
 
