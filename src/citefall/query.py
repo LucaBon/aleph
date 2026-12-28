@@ -28,10 +28,14 @@ from .retrieval import Retriever, default_retriever
 # Verdict ordering (worst wins when aggregating a multi-citation sentence).
 # ERROR means the verifier itself failed (couldn't decide). UNGROUNDED means
 # the verifier decided the span does not support the sentence. Both surface
-# as non-GROUNDED but have very different meanings for the caller.
+# as non-GROUNDED but have very different meanings for the caller. UNCITABLE
+# means nothing was checked because the ref can't be cited at all (retracted,
+# superseded, missing...): it ranks worst, so that a failed call on another ref
+# of the sentence doesn't hide it.
 # ---------------------------------------------------------------------------
 # UNCERTAIN comes only from the opt-in layered verifier: no layer could decide.
-_VERDICT_RANK = {"GROUNDED": 0, "PARTIAL": 1, "UNCERTAIN": 1.5, "UNGROUNDED": 2, "ERROR": 3}
+_VERDICT_RANK = {"GROUNDED": 0, "PARTIAL": 1, "UNCERTAIN": 1.5, "UNGROUNDED": 2, "ERROR": 3,
+                 "UNCITABLE": 4}
 
 # Layered-verifier verdicts on ask's scale.
 _LAYERED_TO_ASK = {"SUPPORTED": "GROUNDED", "UNSUPPORTED": "UNGROUNDED",
@@ -206,7 +210,7 @@ class Citation:
     sentence: str
     claim_ids: list[int]
     concept_ids: list[int] = field(default_factory=list)
-    verdict: str = "GROUNDED"  # aggregate: GROUNDED | PARTIAL | UNGROUNDED | ERROR
+    verdict: str = "GROUNDED"  # aggregate, one of _VERDICT_RANK
     reason: str = ""           # aggregate reason (the worst ref's reason)
     # per-claim verdicts for multi-citation sentences. Empty when no cited claim
     # could be verified (e.g. all missing).
@@ -229,6 +233,9 @@ class QueryResult:
     # Uncited sides of conflicts involving cited claims (counter_evidence()).
     # Always computed at read time, so it reflects the current contradictions.
     counter_evidence: list[dict] = field(default_factory=list)
+    # Cited claims that are retracted. Under ``include_retracted`` they are
+    # checked like any other, so only this (and a note in the answer) tells.
+    retracted_claim_ids_used: list[int] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -752,7 +759,8 @@ def _get_cached_view(store: Store, query_hash: str):
     views (``view-cache``) share the key but never went through the LLM
     verifier, so ``ask`` regenerates instead of serving one as its own. So it
     does for views earlier versions cached with a failed verifier call, or
-    with citations they didn't read (see :func:`_views_unindexed_refs`)."""
+    with citations they didn't read (see :func:`_views_unindexed_refs`), and
+    for any view citing something no longer citable."""
     row = store.conn.execute(
         "SELECT * FROM view_cache WHERE query_hash = ?", (query_hash,)
     ).fetchone()
@@ -760,15 +768,20 @@ def _get_cached_view(store: Store, query_hash: str):
         return None
     if _views_unindexed_refs(row) or _ERROR_FLAG in row["response"]:
         return None
+    if store.uncitable_refs(_indexed_refs(row)):
+        return None
     return row
+
+
+def _indexed_refs(row) -> set[tuple[str, int]]:
+    return ({("claim", i) for i in json.loads(row["claim_ids"] or "[]")}
+            | {("concept", i) for i in json.loads(row["concept_ids"] or "[]")})
 
 
 def _views_unindexed_refs(row) -> set[tuple[str, int]]:
     """Refs a cached view cites that its index misses. Nothing would drop the
     view when they go, and nothing checked the sentences citing them."""
-    indexed = {("claim", i) for i in json.loads(row["claim_ids"] or "[]")}
-    indexed |= {("concept", i) for i in json.loads(row["concept_ids"] or "[]")}
-    return set(_parse_citations(row["response"].split(_FLAGS_FOOTER)[0])) - indexed
+    return set(_parse_citations(row["response"].split(_FLAGS_FOOTER)[0])) - _indexed_refs(row)
 
 
 def _cache_view(
@@ -928,6 +941,12 @@ def query(
     With a `verifier`, `expand=False` or `verify=False`, the view cache is
     bypassed (neither read nor written).
 
+    A citation of something that can't be cited (:meth:`Store.uncitable_refs`)
+    is UNCITABLE, without an LLM call. That holds under ``verify=False`` too:
+    ``citations`` then lists only the sentences containing one. The exception
+    is a retracted claim when the context sets ``include_retracted``: it is
+    checked against its span as usual, and the answer names it as retracted.
+
     `expand` (default on) adds claims that conflict with, or are conditions
     of, retrieved claims — up to ``retrieve_k // 2`` of them.
     """
@@ -1033,39 +1052,52 @@ def query(
     sentences = _split_sentences(answer)
     retrieved_ids = {r["id"] for r in claim_rows}
 
+    # What can't be cited is rejected before, and regardless of, the verifier:
+    # its span may well support the sentence. The caller can admit retracted
+    # claims; they are then verified, and named as retracted in the answer.
+    cited = {ref for sent in sentences for ref in _parse_citations(sent)}
+    not_citable = store.uncitable_refs(sorted(cited))
+    retracted_used = sorted(
+        i for (k, i), status in not_citable.items() if k == "claim" and status == "retracted")
+    admitted = retracted_used if (context or {}).get("include_retracted") else []
+    rejected = {
+        (k, i): ("UNCITABLE", f"{k} {i} is {status}" if status else f"cited {k} {i} not found")
+        for (k, i), status in not_citable.items() if k != "claim" or i not in admitted}
+
     # 6. verifier pass: for each cited ref in each sentence, check grounding
     citations: list[Citation] = []
-    if verify:
+    if verify or rejected:
         for sent in sentences:
             cited_refs = _parse_citations(sent)
-            if not cited_refs:
+            if not cited_refs or not (verify or rejected.keys() & set(cited_refs)):
                 continue
             per_ref: dict[tuple[str, int], tuple[str, str]] = {}
             per_claim: dict[int, tuple[str, str]] = {}
-            sent_claim_ids = []
-            sent_concept_ids = []
+            sent_claim_ids = [i for k, i in cited_refs if k == "claim"]
+            sent_concept_ids = [i for k, i in cited_refs if k == "concept"]
             for kind, cid in cited_refs:
-                if kind == "claim":
+                if (kind, cid) in rejected:
+                    verdict_reason = rejected[kind, cid]
+                elif not verify:
+                    continue
+                elif kind == "claim":
                     if verifier is not None:
-                        others = [c for k, c in cited_refs if k == "claim" and c != cid]
+                        others = [c for k, c in cited_refs if k == "claim" and c != cid
+                                  and (k, c) not in rejected]
                         verdict_reason = _verify_layered(verifier, store, sent, cid, others)
                     else:
                         verdict_reason = _verify_one(llm, store, sent, cid)
-                    per_ref[(kind, cid)] = verdict_reason
+                else:
+                    verdict_reason = _verify_concept_citation(llm, store, sent, cid)
+                per_ref[(kind, cid)] = verdict_reason
+                if kind == "claim":
                     per_claim[cid] = verdict_reason
-                    sent_claim_ids.append(cid)
-                elif kind == "concept":
-                    verdict_reason = _verify_concept_citation(
-                        llm, store, sent, cid
-                    )
-                    per_ref[(kind, cid)] = verdict_reason
-                    sent_concept_ids.append(cid)
 
             all_verdicts = [v for v, _ in per_ref.values()]
             agg_verdict = _aggregate_verdict(all_verdicts)
-            agg_reason = next(
-                (r for v, r in per_ref.values() if v == agg_verdict), ""
-            )
+            reasons = [r for v, r in per_ref.values() if v == agg_verdict]
+            # name every uncitable ref: nothing else in --json does
+            agg_reason = "; ".join(reasons) if agg_verdict == "UNCITABLE" else reasons[0]
             citations.append(Citation(
                 sentence=sent,
                 claim_ids=sent_claim_ids,
@@ -1077,16 +1109,17 @@ def query(
             ))
 
     # 7. annotate answer with verdicts
-    annotated = _annotate_answer(answer, citations) if verify else answer
+    annotated = _annotate_answer(answer, citations)
+    if admitted:
+        annotated += ("\n\n---\n**Retracted claims cited** (the context sets "
+                      "`include_retracted`): " + ", ".join(map(str, admitted)))
 
     # What the prose rests on: every existing claim or concept it cites, shown
     # to the synthesizer or not. IDs that don't exist are left out here, and
     # keep the view out of the cache (see _cache_view).
-    cited = {ref for sent in sentences for ref in _parse_citations(sent)}
-    claim_ids_used = sorted(
-        i for k, i in cited if k == "claim" and store.get_claim(i) is not None)
-    concept_ids_used = sorted(
-        i for k, i in cited if k == "concept" and store.get_concept(i) is not None)
+    missing = {ref for ref, status in not_citable.items() if status is None}
+    claim_ids_used = sorted(i for k, i in cited - missing if k == "claim")
+    concept_ids_used = sorted(i for k, i in cited - missing if k == "concept")
 
     # 8. cache (refreshed even under use_cache=False; only a non-default
     # view stays out of it, and one whose verifier failed: caching it would
@@ -1111,6 +1144,7 @@ def query(
         from_cache=False,
         claim_ids_unused=sorted(retrieved_ids - set(claim_ids_used)),
         counter_evidence=counter_evidence(store, claim_ids_used, context),
+        retracted_claim_ids_used=retracted_used,
     )
 
 

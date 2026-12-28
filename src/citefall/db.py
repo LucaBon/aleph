@@ -1915,25 +1915,25 @@ class Store:
     def check_view_refs(self, claim_ids: list[int], concept_ids: list[int] = ()) -> None:
         """Raise :class:`InactiveCitation` or :class:`UncitableConcept` if a
         view may not cite these: claims must be active, concepts active or
-        attested."""
-        if claim_ids:
-            ph = ",".join("?" for _ in claim_ids)
-            active = {
-                r["id"] for r in self.conn.execute(
-                    f"SELECT id FROM claims WHERE id IN ({ph}) AND status = 'active'",
-                    list(claim_ids),
-                )
-            }
-            inactive = sorted(set(claim_ids) - active)
-            if inactive:
-                raise InactiveCitation(inactive)
-        uncitable = []
-        for kid in sorted(set(concept_ids)):
-            row = self.get_concept(kid)
-            if row is None or row["status"] not in ("active", "attested"):
-                uncitable.append(kid)
-        if uncitable:
-            raise UncitableConcept(uncitable)
+        attested (:meth:`uncitable_refs`)."""
+        bad = self.uncitable_refs(
+            [("claim", i) for i in claim_ids] + [("concept", i) for i in concept_ids])
+        for kind, error in (("claim", InactiveCitation), ("concept", UncitableConcept)):
+            ids = sorted(i for k, i in bad if k == kind)
+            if ids:
+                raise error(ids)
+
+    def uncitable_refs(self, refs) -> dict[tuple[str, int], Optional[str]]:
+        """The ``(kind, id)`` refs a view may not cite, with their status
+        (None if there is no such claim or concept). The one definition of
+        what is citable: active claims, active or attested concepts."""
+        out: dict[tuple[str, int], Optional[str]] = {}
+        for kind, ref_id in dict.fromkeys(refs):
+            row = self.get_claim(ref_id) if kind == "claim" else self.get_concept(ref_id)
+            status = row["status"] if row is not None else None
+            if status not in (("active",) if kind == "claim" else ("active", "attested")):
+                out[kind, ref_id] = status
+        return out
 
     def cache_view(self, query: str, response: str, claim_ids: list[int],
                    concept_ids: list[int] = (),

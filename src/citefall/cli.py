@@ -123,6 +123,7 @@ def cmd_ask(args) -> int:
             "concept_ids_used": result.concept_ids_used,
             "claim_ids_unused": result.claim_ids_unused,
             "counter_evidence": result.counter_evidence,
+            "retracted_claim_ids_used": result.retracted_claim_ids_used,
             "from_cache": result.from_cache,
             "citations": [
                 {"sentence": c.sentence, "claim_ids": c.claim_ids,
@@ -418,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("ask", parents=[common], help="ask a question; generates and verifies an answer")
     p.add_argument("question")
     p.add_argument("-k", type=int, default=30, help="how many claims to retrieve (default 30)")
-    p.add_argument("--no-verify", action="store_true", help="skip the verifier pass")
+    p.add_argument("--no-verify", action="store_true", help="skip the verifier pass (uncitable citations are still flagged)")
     p.add_argument("--no-cache", action="store_true", help="bypass view cache")
     p.add_argument("--context", help='JSON, e.g. \'{"jurisdiction":"US-CA","date":"2026-04-22"}\'')
     p.add_argument("--json", action="store_true", help="emit full structured result")
