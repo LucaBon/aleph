@@ -2525,36 +2525,37 @@ class Store:
     ) -> str:
         """Walk the alias chain for ``predicate`` inside an open transaction.
 
-        Tries domain-specific rows first, then ``*`` wildcards. Cycle-guarded
-        with a 10-step ceiling, mirroring :meth:`resolve_subject`.
+        Tries domain-specific rows first, then ``*`` wildcards. Cycle-guarded,
+        mirroring :meth:`resolve_subject`.
         """
         return self._predicate_chain(cx, predicate, domain)[-1]
 
     def _predicate_chain(
         self, cx: sqlite3.Connection, predicate: str, domain: Optional[str],
     ) -> list[str]:
-        """Every predicate visited while resolving ``predicate`` (inclusive)."""
+        """Every predicate visited while resolving ``predicate`` (inclusive).
+
+        Followed to its end however long it is: stopping early would leave
+        claims under an alias and let a cycle past the check in
+        add_predicate_alias."""
         chain = [predicate]
-        s = predicate
-        for _ in range(10):
+        while True:
             row = None
             if domain:
                 row = cx.execute(
                     "SELECT canonical_to FROM predicate_aliases "
                     "WHERE alias_from = ? AND domain = ?",
-                    (s, domain),
+                    (chain[-1], domain),
                 ).fetchone()
             if row is None:
                 row = cx.execute(
                     "SELECT canonical_to FROM predicate_aliases "
                     "WHERE alias_from = ? AND domain = '*'",
-                    (s,),
+                    (chain[-1],),
                 ).fetchone()
-            if not row or row["canonical_to"] in chain:
-                break
-            s = row["canonical_to"]
-            chain.append(s)
-        return chain
+            if not row or row["canonical_to"] in chain:  # end, or cycle guard
+                return chain
+            chain.append(row["canonical_to"])
 
     def resolve_predicate(
         self, predicate: str, *, domain: Optional[str] = None,
@@ -2562,7 +2563,7 @@ class Store:
         """Normalize then resolve through the predicate alias table.
 
         Domain-specific rows are tried first and fall back to the ``*``
-        wildcard. Transitive resolution with a 10-step cycle guard. If
+        wildcard. Transitive resolution with a cycle guard. If
         ``domain`` is ``None`` only ``*`` aliases apply.
         """
         s = self.normalize_subject(predicate)

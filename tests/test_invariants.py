@@ -425,6 +425,39 @@ def test_predicate_alias_rewrites_claims_to_end_of_chain(store):
     assert store.get_claim(cid)["predicate"] == store.normalize_subject("contains")
 
 
+LONG_CHAIN = [f"part {c}" for c in "abcdefghijklmno"]
+
+
+def _long_predicate_chain(store, domains, backwards=False):
+    """part a -> part b -> ... -> part o, the aliases taking ``domains`` in turn."""
+    links = [(domains[i % len(domains)], a, b)
+             for i, (a, b) in enumerate(zip(LONG_CHAIN, LONG_CHAIN[1:]))]
+    for domain, a, b in reversed(links) if backwards else links:
+        store.add_predicate_alias(domain, a, b)
+
+
+# In the last case the chain goes back and forth between "legal" and the "*" fallback.
+each_scope = pytest.mark.parametrize("domains", [["*"], ["legal"], ["legal", "*"]])
+
+
+@each_scope
+@pytest.mark.parametrize("backwards", [False, True])
+def test_long_predicate_chains_are_followed_to_the_end(store, domains, backwards):
+    sid = store.add_source("a.txt", "the pack holds 75 kWh")
+    store.set_source_metadata(sid, "legal", {})
+    claim = store.add_claim(sid, "pack", LONG_CHAIN[0], "75 kWh", 15, 21, 0.8)
+    _long_predicate_chain(store, domains, backwards)
+    assert (store.get_claim(claim)["predicate"],
+            store.resolve_predicate(LONG_CHAIN[0], domain="legal")) == (LONG_CHAIN[-1],) * 2
+
+
+@each_scope
+def test_long_predicate_chains_cannot_be_closed_into_a_cycle(store, domains):
+    _long_predicate_chain(store, domains)
+    closing = store.add_predicate_alias("legal", LONG_CHAIN[-1], LONG_CHAIN[0])
+    assert closing.get("note") == "would-create-cycle"
+
+
 def test_redisposing_replicate_never_compounds_confidence(store):
     sid = store.add_source("a.txt", "capacity is 90 percent; capacity is ninety percent")
     a = _claim(store, sid, "90 percent")
