@@ -13,11 +13,12 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Optional
 
 from .citations import CITE_RE, parse_citations as _parse_citations
 from .db import Store, _statuses_sql, view_cache_key
-from .errors import InactiveCitation, UncitableConcept
+from .errors import InactiveCitation, InvalidContext, UncitableConcept
 from .keywords import extract_keywords as _extract_keywords, is_searchable, match_sql
 from .llm import LLM
 from .log import log
@@ -280,7 +281,8 @@ def _format_concepts_block(concept_rows: list) -> str:
     lines = []
     for c in concept_rows:
         lines.append(
-            f"[concept:{c['id']}] ({c['confidence']:.2f}, {c['inference_type']}) "
+            f"[concept:{c['id']}] ({c['confidence']:.2f}, {c['inference_type']}"
+            f"{', attested' if c['status'] == 'attested' else ''}) "
             f"{c['statement']}\n"
             f"    supporting claims: {c.get('_support_claim_ids_csv', 'unknown')}"
         )
@@ -295,8 +297,8 @@ def _format_dispositions_block(groups: dict) -> str:
         lines.append(f"- replicate: [claim:{ids_str}]")
     for a, b, rule, cid in groups.get("reconciled", []):
         lines.append(
-            f"- reconcile: [claim:{a}] vs [claim:{b}] — rule: {rule} "
-            f"— rationale: [concept:{cid}]"
+            f"- reconcile: [claim:{a}] vs [claim:{b}] — rule: {rule}"
+            + (f" — rationale: [concept:{cid}]" if cid is not None else "")
         )
     for a, b, rule, applies_when in groups.get("coexisting", []):
         lines.append(
@@ -366,9 +368,13 @@ def _parse_claim_ids(sentence: str) -> list[int]:
 # Retrieval: concepts
 # ---------------------------------------------------------------------------
 
-def _retrieve_concepts(store: Store, keywords: list[str], limit: int = 10) -> list:
-    """Concept retrieval: keyword match on subject OR statement, filter to
-    status='active', ordered by confidence then last_validated_at."""
+def _retrieve_concepts(
+    store: Store, keywords: list[str], limit: int = 10,
+    statuses: tuple[str, ...] = ("active", "attested"),
+) -> list:
+    """Concept retrieval: keyword match on subject OR statement, filter to the
+    citable ``statuses``, ordered by confidence then by when the concept was
+    validated or attested."""
     if not keywords:
         return []
     kws = [k.lower() for k in keywords if is_searchable(k)]
@@ -379,16 +385,18 @@ def _retrieve_concepts(store: Store, keywords: list[str], limit: int = 10) -> li
     like_clauses = []
     params = []
     for k in kws:
-        clause, param = match_sql("LOWER(subject || ' ' || statement)", k)
+        clause, clause_params = match_sql(
+            "LOWER(subject || ' ' || statement)", k, store.search_form(k))
         like_clauses.append(clause)
-        params.append(param)
+        params.extend(clause_params)
 
     where = " OR ".join(like_clauses)
     sql = (
-        f"SELECT * FROM concepts WHERE status = 'active' AND ({where}) "
-        f"ORDER BY confidence DESC, last_validated_at DESC LIMIT ?"
+        f"SELECT * FROM concepts WHERE status IN ({','.join('?' * len(statuses))}) "
+        f"AND ({where}) "
+        f"ORDER BY confidence DESC, COALESCE(last_validated_at, attested_at) DESC LIMIT ?"
     )
-    params.append(limit)
+    params = [*statuses, *params, limit]
     rows = store.conn.execute(sql, params).fetchall()
 
     # Enrich each row with supporting claim IDs for the template
@@ -425,13 +433,55 @@ class _DictRow:
 # Filtering
 # ---------------------------------------------------------------------------
 
-def _search(retr, keywords: list[str], limit: int,
-            context: Optional[dict]) -> list:
-    """Run the retriever, asking for retracted claims too when the context
-    sets ``include_retracted`` (otherwise they never reach the filter)."""
-    if context and context.get("include_retracted"):
-        return retr.search(keywords, limit=limit, include_retracted=True)
-    return retr.search(keywords, limit=limit)
+def parse_context(raw: Optional[str]) -> Optional[dict]:
+    """The ``--context`` argument as :func:`query` takes it: a JSON object
+    whose ``date`` may be ISO (converted to unix seconds). Raises
+    :class:`InvalidContext`."""
+    if not raw:
+        return None
+    try:
+        context = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise InvalidContext(f"--context is not valid JSON: {e}") from None
+    if not isinstance(context, dict):
+        raise InvalidContext(
+            f"--context must be a JSON object, got {type(context).__name__}")
+    for key in ("jurisdiction", "domain"):
+        if not isinstance(context.get(key), (str, type(None))):
+            raise InvalidContext(f"context.{key} must be a string")
+    date = context.get("date")
+    if isinstance(date, str):
+        try:
+            context["date"] = datetime.fromisoformat(date).timestamp()
+        except (ValueError, OverflowError, OSError) as e:
+            raise InvalidContext(f"context.date is not ISO parseable: {e}",
+                                 "invalid_context_date") from None
+    elif date is not None and (isinstance(date, bool) or not isinstance(date, (int, float))):
+        raise InvalidContext("context.date must be an ISO date or unix seconds",
+                             "invalid_context_date")
+    return context
+
+
+def _retrieve_claims(
+    store: Store, retr, keywords: list[str], limit: int, context: Optional[dict],
+) -> tuple[list, bool]:
+    """The best ``limit`` claims that pass the context filter, and whether the
+    search found any before filtering.
+
+    Retrievers rank without knowing the context, so when the filter leaves
+    fewer than ``limit`` claims the search goes deeper, until it has enough
+    or has seen every match. Retracted claims are asked for only when the
+    context sets ``include_retracted``."""
+    extra = {"include_retracted": True} if (context or {}).get("include_retracted") else {}
+    depth = limit
+    while True:
+        rows = retr.search(keywords, limit=depth, **extra)
+        kept = _filter_claims_by_context(store, rows, context)
+        if len(kept) == len(rows) or len(rows) < depth:
+            return (kept if depth == limit else kept[:limit]), bool(rows)
+        if len(kept) >= limit:
+            return kept[:limit], True
+        depth *= 4
 
 
 def _filter_claims_by_context(
@@ -469,7 +519,8 @@ def _filter_claims_by_context(
 
         # --- jurisdiction filter ---
         if ctx_jurisdiction:
-            source_jurisdiction = meta.get("metadata", {}).get("jurisdiction")
+            source_jurisdiction = authority.typed_field(
+                meta.get("metadata", {}), "jurisdiction")
             if source_jurisdiction is not None:
                 # Keep if exact match or prefix match (e.g. US-CA keeps US-CA-LA)
                 if not (
@@ -661,16 +712,11 @@ def _group_by_disposition(store: Store, claim_rows: list) -> dict:
                 applies_when = None
 
         if disposition == "replicate":
-            # Check if either id is already in a replication group
-            found = False
-            for group in groups["replications"]:
-                if a_id in group or b_id in group:
-                    group.add(a_id)
-                    group.add(b_id)
-                    found = True
-                    break
-            if not found:
-                groups["replications"].append({a_id, b_id})
+            # The pair may link groups built so far: merge them all.
+            linked = [g for g in groups["replications"] if a_id in g or b_id in g]
+            groups["replications"] = [
+                g for g in groups["replications"] if g not in linked]
+            groups["replications"].append({a_id, b_id}.union(*linked))
         elif disposition == "reconcile":
             groups["reconciled"].append(
                 (a_id, b_id, rule, rationale_concept_id)
@@ -918,11 +964,11 @@ def query(
                 counter_evidence=counter_evidence(store, used, context),
             )
 
-    # 1. retrieve candidate claims
+    # 1. retrieve claims, filtered by context (retracted, jurisdiction, date, domain)
     keywords = _extract_keywords(question)
     retr = retriever if retriever is not None else default_retriever(store)
-    claim_rows = _search(retr, keywords, retrieve_k, context)
-    if not claim_rows:
+    claim_rows, found = _retrieve_claims(store, retr, keywords, retrieve_k, context)
+    if not found:
         return QueryResult(
             query=question,
             answer=(
@@ -935,8 +981,6 @@ def query(
             from_cache=False,
         )
 
-    # 2. filter claims by context (retracted, jurisdiction, date, domain)
-    claim_rows = _filter_claims_by_context(store, claim_rows, context)
     if not claim_rows:
         return QueryResult(
             query=question,

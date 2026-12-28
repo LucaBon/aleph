@@ -19,8 +19,9 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional
 
 from .errors import (
-    DuplicateContent, InactiveCitation, InvalidSpan, SchemaVersionError,
-    SourceNotFound, SourceRetracted, SupersedeRefused, UncitableConcept,
+    DuplicateContent, InactiveCitation, InvalidConfidence, InvalidLocale,
+    InvalidSpan, ResolutionRefused, SchemaVersionError, SourceNotFound,
+    SourceRetracted, SupersedeRefused, UncitableConcept,
 )
 from .fidelity import _context_window_v2
 from .keywords import is_searchable, match_sql
@@ -1001,6 +1002,14 @@ class Store:
             return old
         return new
 
+    def search_form(self, term: str) -> Optional[str]:
+        """The form ``term`` takes in stored subjects and predicates ("battery"
+        for "batteries"), or None if it adds nothing to a search for it."""
+        if any(c.isdigit() for c in term):  # normalizing would turn 0.5 into 05
+            return None
+        form = self.normalize_subject(term)
+        return form if form != term.lower() and is_searchable(form) else None
+
     def get_config(self, key: str) -> Optional[str]:
         """Return the stored value for ``key`` or ``None`` if unset."""
         row = self.conn.execute(
@@ -1659,9 +1668,10 @@ class Store:
         if not kws:
             return []
         # build a CASE expression that counts matches
-        matches = [match_sql("(c.subject||' '||c.predicate||' '||c.object)", k) for k in kws]
+        matches = [match_sql("(c.subject||' '||c.predicate||' '||c.object)", k,
+                             self.search_form(k)) for k in kws]
         match_exprs = " + ".join(f"(CASE WHEN {cond} THEN 1 ELSE 0 END)" for cond, _ in matches)
-        params = [param for _, param in matches]
+        params = [param for _, ps in matches for param in ps]
         sql = f"""
             SELECT c.*,
                    ({match_exprs}) AS hits,
@@ -1696,6 +1706,8 @@ class Store:
         if expand_aliases:
             from . import predicates
             keywords = predicates.expand_keywords(self, keywords, domain=domain)
+        # A plural also matches the singular that subjects are stored in.
+        keywords = [f for k in keywords for f in (k, self.search_form(k)) if f]
         # Punctuation separates words, as in the index: "dell'ente" becomes
         # the phrase "dell ente".
         cleaned = [re.sub(r"[^\w-]+", " ", k.lower()).strip() for k in keywords]
@@ -1703,7 +1715,7 @@ class Store:
         if not cleaned:
             return []
         # double-quote each term to avoid FTS5 interpreting punctuation/syntax
-        match_query = " OR ".join(f'"{k}"' for k in cleaned)
+        match_query = " OR ".join(f'"{k}"' for k in dict.fromkeys(cleaned))
         sql = f"""
             SELECT c.*,
                    SUBSTR(s.content, c.span_start + 1, c.span_end - c.span_start)

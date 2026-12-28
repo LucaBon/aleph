@@ -95,6 +95,45 @@ class SchemaVersionError(CitefallError, RuntimeError):
     code = "schema_too_new"
 
 
+class InvalidLocale(CitefallError, ValueError):
+    """An unknown locale, or one that conflicts with the store's."""
+
+    code = "invalid_locale"
+
+
+class InvalidFixtures(CitefallError, ValueError):
+    """The MockLLM fixtures file is missing or can't be read."""
+
+    code = "invalid_fixtures"
+
+
+class InvalidConfidence(CitefallError, ValueError):
+    """A confidence outside 0-1 would outrank every honest one."""
+
+    code = "invalid_confidence"
+
+    def __init__(self, value):
+        self.value = value
+        super().__init__(f"confidence must be between 0 and 1, got {value!r}")
+
+
+class InvalidContext(CitefallError, ValueError):
+    """``code`` is ``invalid_context`` or ``invalid_context_date``."""
+
+    def __init__(self, message: str, code: str = "invalid_context"):
+        self.code = code
+        super().__init__(message)
+
+
+class ResolutionRefused(CitefallError, ValueError):
+    """``code`` is ``contradiction_not_found``, ``contradiction_invalid`` or
+    ``contradiction_member_inactive``."""
+
+    def __init__(self, code: str, message: str):
+        self.code = code
+        super().__init__(message)
+
+
 class MissingDependency(CitefallError, RuntimeError):
     """An optional package is needed for this feature."""
 

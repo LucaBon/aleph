@@ -246,7 +246,7 @@ class EmbeddingRetriever:
 
         # Candidate pool: take the top ``top_pool`` most recent active claims
         # so encoding cost stays bounded on large stores. Scored against the
-        # full query vector. For smaller stores this is effectively "all".
+        # full query vector. A search deeper than the pool widens it. For smaller stores this is effectively "all".
         rows = self.store.conn.execute(
             "SELECT c.*, "
             "  SUBSTR(s.content, c.span_start + 1, c.span_end - c.span_start) "
@@ -254,7 +254,7 @@ class EmbeddingRetriever:
             "FROM claims c JOIN sources s ON c.source_id = s.id "
             f"WHERE c.status IN ({_statuses_sql(include_retracted)}) "
             "ORDER BY c.extracted_at DESC LIMIT ?",
-            (self.top_pool,),
+            (max(self.top_pool, limit),),
         ).fetchall()
         if not rows:
             return []
@@ -299,7 +299,7 @@ class HybridRetriever:
         score: dict[int, float] = {}
         best: dict[int, int] = {}
         rows: dict[int, object] = {}
-        # Like query._search: pass include_retracted only when asked, so
+        # Like query._retrieve_claims: pass include_retracted only when asked, so
         # retrievers implementing the minimal protocol still work.
         extra = {"include_retracted": True} if include_retracted else {}
         for retriever in self.retrievers:

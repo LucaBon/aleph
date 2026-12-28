@@ -412,7 +412,7 @@ def cmd_claim_fidelity_check(args, store: Store) -> int:
 def cmd_counter_evidence(args, store: Store) -> int:
     """The agent-mode counterpart of ask's counter-evidence check: given the
     claims an answer cites, the uncited sides of their live conflicts."""
-    from .query import counter_evidence
+    from .query import counter_evidence, parse_context
 
     try:
         ids = [int(x) for x in args.claim_ids.split(",") if x.strip()]
@@ -420,13 +420,7 @@ def cmd_counter_evidence(args, store: Store) -> int:
         _err("invalid_claim_ids", "--claim-ids must be comma-separated integers",
              claim_ids=args.claim_ids)
         return 1
-    ctx = None
-    if args.context:
-        try:
-            ctx = json.loads(args.context)
-        except json.JSONDecodeError as e:
-            _err("invalid_context", f"--context is not valid JSON: {e}")
-            return 1
+    ctx = parse_context(args.context)
     _ok({"claim_ids": ids, "counter_evidence": counter_evidence(store, ids, ctx)})
     return 0
 
@@ -1965,66 +1959,33 @@ def cmd_compose(args, store: Store) -> int:
     claims but have no active (or attested) concept, so the agent knows
     where concept derivation would help.
     """
-    from .keywords import extract_keywords, is_searchable, match_sql
+    from .keywords import extract_keywords
     from .query import (
         _expand_evidence,
-        _filter_claims_by_context,
         _group_by_disposition,
-        _search,
+        _retrieve_claims,
         _retrieve_concepts,
+        parse_context,
     )
     from .retrieval import default_retriever
 
-    ctx: Optional[dict] = None
-    if args.context:
-        try:
-            ctx = json.loads(args.context)
-        except json.JSONDecodeError as e:
-            _err("invalid_context", f"--context is not valid JSON: {e}")
-            return 1
-        # Allow ISO date strings too, just like the API-mode `ask` command.
-        if isinstance(ctx.get("date"), str):
-            import datetime
-            try:
-                ctx["date"] = datetime.datetime.fromisoformat(
-                    ctx["date"]
-                ).timestamp()
-            except ValueError as e:
-                _err("invalid_context_date",
-                     f"context.date is not ISO parseable: {e}")
-                return 1
-
+    ctx = parse_context(args.context)
     keywords = extract_keywords(args.query)
     retriever = default_retriever(store)
-    claim_rows = _search(retriever, keywords, args.k, ctx)
-    claim_rows = _filter_claims_by_context(store, claim_rows, ctx)
+    claim_rows, _ = _retrieve_claims(store, retriever, keywords, args.k, ctx)
     # Same expansion as ask: claims conflicting with, or conditioning,
     # retrieved claims, each tagged with why it was included.
     included_because: dict[int, str] = {}
     if not args.no_expand:
         claim_rows, included_because = _expand_evidence(store, claim_rows, ctx, args.k // 2)
 
-    # Concept retrieval: active + attested both count as citeable.
-    concept_k = args.concept_k if args.concept_k is not None else max(5, args.k // 3)
-    active_concepts = _retrieve_concepts(store, keywords, limit=concept_k)
-    # _retrieve_concepts only returns active concepts; surface attested ones
+    # Concept retrieval: active + attested both count as citeable, listed
     # separately so the agent can see the two tiers.
-    attested_rows: list = []
-    if keywords:
-        like_parts = []
-        params: list = []
-        for kw in (k.lower() for k in keywords if is_searchable(k)):
-            clause, param = match_sql("LOWER(subject || ' ' || statement)", kw)
-            like_parts.append(clause)
-            params.append(param)
-        if like_parts:
-            where = " OR ".join(like_parts)
-            params.append(concept_k)
-            attested_rows = store.conn.execute(
-                f"SELECT * FROM concepts WHERE status = 'attested' AND ({where}) "
-                f"ORDER BY confidence DESC, attested_at DESC LIMIT ?",
-                params,
-            ).fetchall()
+    concept_k = args.concept_k if args.concept_k is not None else max(5, args.k // 3)
+    active_concepts = _retrieve_concepts(
+        store, keywords, limit=concept_k, statuses=("active",))
+    attested_rows = _retrieve_concepts(
+        store, keywords, limit=concept_k, statuses=("attested",))
 
     groups = _group_by_disposition(store, claim_rows)
 

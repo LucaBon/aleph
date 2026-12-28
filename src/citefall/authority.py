@@ -12,10 +12,11 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Optional
 
 from .db import Store, _invalidate_cache_for_claims, _revive_orphaned_supersessions_tx
-from .errors import RetractionRefused, SourceNotFound
+from .errors import InvalidContext, RetractionRefused, SourceNotFound
 from .log import log
 
 
@@ -147,6 +148,17 @@ def validate_metadata(domain: str, metadata: dict) -> list[ValidationError]:
     return errors
 
 
+def typed_field(metadata: dict, field: str) -> Any:
+    """``metadata[field]``, or None if its type is wrong. Metadata is stored
+    even when validation reports errors, so readers must not trust its types:
+    a mistyped field says no more than a missing one."""
+    value = metadata.get(field)
+    for schema in DOMAIN_SCHEMAS.values():
+        if field in schema:
+            return value if _check_type(schema[field], value) is None else None
+    return value
+
+
 def provenance_warnings(metadata: dict) -> list[str]:
     """Non-fatal advisories about provenance completeness.
 
@@ -178,15 +190,15 @@ def authority_rank(meta: dict) -> tuple:
 
     if domain == "legal":
         return (
-            inner.get("authority_level") or 0,
-            inner.get("specificity") or 0,
-            inner.get("issued_at") or 0,
+            typed_field(inner, "authority_level") or 0,
+            typed_field(inner, "specificity") or 0,
+            typed_field(inner, "issued_at") or 0,
         )
     if domain == "scientific":
         return (
-            int(inner.get("peer_reviewed") or False),
-            inner.get("citation_count") or 0,
-            inner.get("published_at") or 0,
+            int(typed_field(inner, "peer_reviewed") or False),
+            typed_field(inner, "citation_count") or 0,
+            typed_field(inner, "published_at") or 0,
         )
     return (0,)
 
@@ -222,18 +234,32 @@ def is_retracted(meta: dict) -> bool:
     return meta.get("domain") is not None and meta.get("metadata", {}).get("retracted") is True
 
 
+def _as_time(value) -> Optional[float]:
+    """Unix seconds from a number or an ISO date, else None."""
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value).timestamp()
+        except (ValueError, OverflowError, OSError):
+            return None
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
 def is_effective_at(meta: dict, when: float) -> bool:
     """For domains with effective_at/expires_at, check whether `when` is
-    within the window. If the fields are missing, default to True (we don't
-    assume expiration)."""
+    within the window. A date written as ISO text is read as one, though
+    validation reports it. If the fields are missing or unreadable, default
+    to True (we don't assume expiration)."""
     inner = meta.get("metadata", meta)
 
-    effective = inner.get("effective_at")
-    expires = inner.get("expires_at")
+    effective = _as_time(inner.get("effective_at"))
+    expires = _as_time(inner.get("expires_at"))
+    at = _as_time(when)
+    if at is None:
+        raise InvalidContext(f"not a date: {when!r}", "invalid_context_date")
 
-    if effective is not None and when < effective:
+    if effective is not None and at < effective:
         return False
-    if expires is not None and when > expires:
+    if expires is not None and at > expires:
         return False
     return True
 

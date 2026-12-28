@@ -12,7 +12,7 @@ from __future__ import annotations
 from .db import Store
 from .log import log
 from .llm import LLM
-from .authority import source_date
+from .authority import source_date, typed_field
 from .contradictions import detect_all, dispose
 
 
@@ -85,19 +85,20 @@ def _ordered(store: Store, a, b):
         return None, None, "mixed_domain"
     if ma and mb and ma["domain"] == "legal":
         ia, ib = ma["metadata"], mb["metadata"]
-        rel = _jurisdiction_relation(ia.get("jurisdiction"), ib.get("jurisdiction"))
+        rel = _jurisdiction_relation(typed_field(ia, "jurisdiction"),
+                                     typed_field(ib, "jurisdiction"))
         if rel == "unknown":
             return None, None, "unknown_jurisdiction"
         if rel == "unrelated":
             return None, None, "cross_jurisdiction"
-        la, lb = ia.get("authority_level"), ib.get("authority_level")
+        la, lb = typed_field(ia, "authority_level"), typed_field(ib, "authority_level")
         if la is None or lb is None:
             return None, None, "unranked"
         if la != lb:
             return (a, b, "lex_superior") if la > lb else (b, a, "lex_superior")
         if rel == "nested":
             return None, None, "nested_jurisdiction"
-        sa, sb = ia.get("specificity"), ib.get("specificity")
+        sa, sb = typed_field(ia, "specificity"), typed_field(ib, "specificity")
         if (sa is None) != (sb is None):
             return None, None, "unranked"
         if sa != sb:
