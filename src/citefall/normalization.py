@@ -80,6 +80,11 @@ class EnglishNormalizer:
         return " ".join(words)
 
 
+# An apostrophe in Italian marks an elided vowel between two words.
+_APOSTROPHE = re.compile(r"['\u2019\u02bc]")
+_ELIDED_ARTICLE = re.compile(r"^\W*(?:l|un|gl)['\u2019\u02bc]\s*(?=\w)", re.IGNORECASE)
+
+
 class ItalianNormalizer:
     """Conservative Italian plural -> singular rules on the last word.
 
@@ -88,6 +93,10 @@ class ItalianNormalizer:
     morphological rules will misfire on some words. This ruleset
     intentionally prefers correctness on the common patterns to aggressive
     coverage.
+
+    An apostrophe separates words, and an elided article at the start is
+    dropped: ``l'omicidio`` -> ``omicidio``, ``responsabilità dell'ente`` ->
+    ``responsabilità dell ente``.
 
     Applied in order on the last word (longest suffix first):
       - ``-zioni`` -> ``-zione``   (``azioni`` -> ``azione``)
@@ -128,6 +137,13 @@ class ItalianNormalizer:
     )
 
     def normalize(self, s: str) -> str:
+        return self.normalize_without_elision(
+            _APOSTROPHE.sub(" ", _ELIDED_ARTICLE.sub("", s)))
+
+    def normalize_without_elision(self, s: str) -> str:
+        """The suffix rules alone, which glue words joined by an apostrophe.
+        Stores written by earlier versions hold subjects in this form (see
+        ``Store.normalize_subject``)."""
         words = _preclean(s)
         if not words:
             return ""

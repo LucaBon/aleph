@@ -33,6 +33,26 @@ class InvalidSpan(CitefallError, ValueError):
             f"(length {length}); a claim needs a verbatim, non-blank span")
 
 
+class SourceRetracted(CitefallError, ValueError):
+    """A retracted source takes no new claims: they would be active."""
+
+    code = "source_retracted"
+
+    def __init__(self, source_id: int):
+        self.source_id = source_id
+        super().__init__(
+            f"source {source_id} is retracted; unretract it before adding claims")
+
+
+class SupersedeRefused(CitefallError, ValueError):
+    """``code`` is ``claim_not_found``, ``supersede_self``,
+    ``successor_inactive`` or ``superseded_claim_retracted``."""
+
+    def __init__(self, code: str, claim_id: int, message: str):
+        self.code, self.claim_id = code, claim_id
+        super().__init__(f"{code}:{message}")
+
+
 class DuplicateContent(CitefallError, ValueError):
     code = "duplicate_content"
 

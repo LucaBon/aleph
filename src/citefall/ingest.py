@@ -6,6 +6,7 @@ card pointing at it. If the extracted triple and the span disagree, the span win
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Optional
@@ -140,26 +141,51 @@ def _locate_span_whitespace_tolerant(
 
 
 def ingest_file(store: Store, llm: LLM, path: Path, verbose: bool = False, extract_conditions: bool = False) -> dict:
-    """Ingest a single file. Returns a summary dict."""
+    """Ingest a single file. Returns a summary dict.
+
+    ``status`` is ``ingested``, ``partial`` (some chunks failed), ``failed``
+    (nothing was extracted) or ``skipped``. Ingesting a partial or failed file
+    again retries only the chunks still pending."""
     text = path.read_text(encoding="utf-8", errors="replace")
-    source_id = store.add_source(str(path), text)
-    if source_id is None:
+    source_id = store.add_source(
+        str(path), text, [(start, start + len(c)) for start, c in _chunk_text(text)])
+    resumed = source_id is None
+    if resumed:
+        source_id = store.find_source(text)["id"]
+    pending = store.pending_chunks(source_id)
+    if resumed and not pending:
         return {"path": str(path), "status": "skipped", "reason": "already ingested"}
+    if store.is_source_retracted(source_id):
+        return {"path": str(path), "status": "skipped", "reason": "source is retracted"}
+    store.clear_cache()  # linking conditions scans it once per link
 
     # Snapshot before any LLM call, the conditions pre-pass included.
     usage_before = llm.usage.copy() if hasattr(llm, "usage") else None
 
     # WS-D: pre-pass to extract scope/method/sample/etc. claims
     scope_claim_ids: list[tuple[int, str]] = []  # (claim_id, kind)
-    if extract_conditions:
-        scope_claim_ids = _extract_scope_claims(store, llm, source_id, text)
+    scope_error = None
+    if pending[0]["scope_claims"] is not None:  # done by the run being resumed
+        scope_claim_ids = [(cid, kind) for cid, kind in json.loads(pending[0]["scope_claims"])]
+    elif extract_conditions:
+        try:
+            scope_claim_ids = _extract_scope_claims(store, llm, source_id, text)
+            store.set_pending_scope(source_id, scope_claim_ids)
+        except Exception as e:
+            # Claims without the conditions asked for would look unconditional.
+            scope_error = f"conditions pre-pass: {type(e).__name__}: {e}"
+            log("extract_scope_failed", level="warning", source_id=source_id,
+                error=type(e).__name__, message=str(e))
 
     total_claims = 0
     flagged = 0
     dropped = 0
     dropped_details: list[dict] = []
-    chunks = _chunk_text(text)
-    for chunk_offset, chunk in chunks:
+    errors: list[str] = [scope_error] if scope_error else []
+    failed = len(pending) if scope_error else 0
+    for row in [] if scope_error else pending:
+        chunk_offset = row["chunk_start"]
+        chunk = text[chunk_offset:row["chunk_end"]]
         if verbose:
             print(f"  extracting from chars {chunk_offset}-{chunk_offset+len(chunk)}...")
         try:
@@ -175,6 +201,8 @@ def ingest_file(store: Store, llm: LLM, path: Path, verbose: bool = False, extra
             )
             if verbose:
                 print(f"  [warn] extraction failed for chunk at {chunk_offset}: {e}")
+            failed += 1
+            errors.append(f"chunk at {chunk_offset}: {type(e).__name__}: {e}")
             continue
         if not isinstance(items, list):
             log(
@@ -184,6 +212,8 @@ def ingest_file(store: Store, llm: LLM, path: Path, verbose: bool = False, extra
                 chunk_offset=chunk_offset,
                 got_type=type(items).__name__,
             )
+            failed += 1
+            errors.append(f"chunk at {chunk_offset}: expected a list, got {type(items).__name__}")
             continue
         for item in items:
             try:
@@ -250,34 +280,55 @@ def ingest_file(store: Store, llm: LLM, path: Path, verbose: bool = False, extra
                 )
                 continue
             start, end = located
-            atomic_claim_id = store.add_claim(source_id, subj, pred, obj, start, end, conf,
-                                              proposition=proposition)
-            total_claims += 1
-            if store.open_claim_review(atomic_claim_id, "fidelity"):
-                flagged += 1
+            # an interrupted run may have stored part of this chunk
+            atomic_claim_id = (_stored_claim(store, source_id, subj, pred, obj, start, end)
+                               if resumed else None)
+            if atomic_claim_id is None:
+                atomic_claim_id = store.add_claim(source_id, subj, pred, obj, start, end, conf,
+                                                  proposition=proposition)
+                total_claims += 1
+                if store.open_claim_review(atomic_claim_id, "fidelity"):
+                    flagged += 1
             # WS-D: link every scope claim as a condition of this atomic claim
-            if extract_conditions and scope_claim_ids:
+            if scope_claim_ids:
                 from . import conditions as _cond_mod
                 for scope_id, scope_kind in scope_claim_ids:
                     _cond_mod.link_condition(store, atomic_claim_id, scope_id, scope_kind, explicit=True)
+        store.finish_chunk(source_id, chunk_offset)
     # any cached views are now potentially stale
     store.clear_cache()
     result = {
         "path": str(path),
-        "status": "ingested",
+        "status": ("ingested" if not failed
+                   else "failed" if failed == len(pending) else "partial"),
         "source_id": source_id,
-        "chunks": len(chunks),
+        "resumed": resumed,
+        "chunks": len(pending),  # attempted in this run
+        "chunks_failed": failed,
+        "errors": errors,
         "claims_added": total_claims,
         "claims_flagged_fidelity": flagged,
         "claims_dropped_ungrounded": dropped,
         "dropped": dropped_details,
     }
-    result.update(_cost_report(llm, usage_before, text))
+    result.update(_cost_report(
+        llm, usage_before,
+        "".join(text[r["chunk_start"]:r["chunk_end"]] for r in pending) if resumed else text))
     # WS-D: include scope claim info when extract_conditions was used
     if extract_conditions:
         result["scope_claims_added"] = len(scope_claim_ids)
         result["scope_claim_ids"] = [sid for sid, _kind in scope_claim_ids]
     return result
+
+
+def _stored_claim(store: Store, source_id: int, subj: str, pred: str, obj: str,
+                  start: int, end: int) -> Optional[int]:
+    row = store.conn.execute(
+        "SELECT id FROM claims WHERE source_id = ? AND span_start = ? AND span_end = ? "
+        "AND subject = ? AND predicate = ? AND object = ?",
+        (source_id, start, end, store.resolve_subject(subj),
+         store.normalize_subject(pred), obj)).fetchone()
+    return row["id"] if row else None
 
 
 def _cost_report(llm, usage_before, text: str) -> dict:

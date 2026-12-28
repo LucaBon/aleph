@@ -9,7 +9,7 @@ from .db import Store
 from .errors import (
     CitefallError, DuplicateContent, InactiveCitation, InvalidSpan,
     MissingDependency, RetractionRefused, SchemaVersionError, SourceNotFound,
-    UncitableConcept,
+    SourceRetracted, SupersedeRefused, UncitableConcept,
 )
 from .llm import LLM
 from .ingest import ingest_file, ingest_paths
@@ -24,5 +24,5 @@ __all__ = [
     "lint", "resolve_by_recency", "resolve_by_source_date",
     "CitefallError", "DuplicateContent", "InactiveCitation", "InvalidSpan",
     "MissingDependency", "RetractionRefused", "SchemaVersionError",
-    "SourceNotFound", "UncitableConcept",
+    "SourceNotFound", "SourceRetracted", "SupersedeRefused", "UncitableConcept",
 ]

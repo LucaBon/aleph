@@ -29,6 +29,7 @@ from hypothesis.stateful import (
 from citefall import authority
 from citefall.contradictions import dispose
 from citefall.db import Store
+from citefall.errors import SourceRetracted, SupersedeRefused
 from citefall.query import _cache_view
 
 settings.register_profile(
@@ -108,14 +109,37 @@ class CascadeMachine(RuleBasedStateMachine):
         start = data.draw(st.integers(0, len(content) - 1))
         end = data.draw(st.integers(start + 1, len(content)))
         assume(content[start:end].strip())  # add_claim refuses blank spans
-        self.store.add_claim(sid, subject, "has", content[start:end], start, end, 0.8)
+        try:
+            self.store.add_claim(sid, subject, "has", content[start:end], start, end, 0.8)
+        except SourceRetracted:
+            assert self.store.is_source_retracted(sid)
 
     @precondition(lambda self: len(self._active_claims()) >= 2)
     @rule(data=st.data())
     def supersede(self, data):
-        old, new = data.draw(st.lists(st.sampled_from(self._active_claims()),
-                                      min_size=2, max_size=2, unique=True))
-        self.store.supersede_claim(old, new)
+        # any pair, itself and inactive claims included: refused or applied,
+        # never accepted without effect
+        ids = st.sampled_from(self._ids("SELECT id FROM claims ORDER BY id"))
+        old, new = data.draw(ids), data.draw(ids)
+        try:
+            self.store.supersede_claim(old, new)
+        except SupersedeRefused:
+            return
+        row = self.store.get_claim(old)
+        assert (row["status"], row["superseded_by"]) == ("superseded", new)
+
+    @precondition(lambda self: len(self._active_claims()) >= 2)
+    @rule(data=st.data(), kind=st.sampled_from(["scope", "sample"]))
+    def change_condition(self, data, kind):
+        claim, cond = data.draw(st.lists(st.sampled_from(self._active_claims()),
+                                         min_size=2, max_size=2, unique=True))
+        self.store.cache_view("cond", f"answer [claim:{claim}]", [claim])
+        before = [tuple(r) for r in self.store.get_claim_conditions(claim)]
+        self.store.add_claim_condition(claim, cond, kind, True, 0.9)
+        if [tuple(r) for r in self.store.get_claim_conditions(claim)] != before:
+            assert self.store.get_cached_view("cond") is None
+        else:
+            assert self.store.get_cached_view("cond") is not None
 
     # ---------- aliases ----------
 
@@ -169,13 +193,12 @@ class CascadeMachine(RuleBasedStateMachine):
                                   min_size=2, max_size=2, unique=True))
         self.store.add_contradiction(a, b)
 
-    @precondition(lambda self: self._ids(
-        "SELECT id FROM contradictions WHERE status = 'open'"))
+    @precondition(lambda self: self._ids("SELECT id FROM contradictions"))
     @rule(data=st.data(), disposition=st.sampled_from(
         ["supersede", "retracted", "replicate", "coexist", "dispute", "gap"]))
     def dispose_contradiction(self, data, disposition):
-        ct_id = data.draw(st.sampled_from(self._ids(
-            "SELECT id FROM contradictions WHERE status = 'open'")))
+        # disposed ones too: a decision can be changed
+        ct_id = data.draw(st.sampled_from(self._ids("SELECT id FROM contradictions")))
         row = self.store.conn.execute(
             "SELECT claim_a_id, claim_b_id FROM contradictions WHERE id = ?", (ct_id,)
         ).fetchone()
