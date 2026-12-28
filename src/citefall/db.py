@@ -1255,6 +1255,20 @@ class Store:
             chain.append(s)
         return chain
 
+    def _log_alias_claims_tx(self, cx: sqlite3.Connection, claim_ids, subject: str) -> None:
+        """Record that these claims, written as ``subject``, sit under another
+        subject because of the aliases it resolves through, so undoing any of
+        them can move the claims back. A claim already recorded is left as is."""
+        for hop in self._alias_chain(subject):
+            event = cx.execute(
+                "SELECT id FROM alias_events WHERE alias_from = ? AND undone_at IS NULL "
+                "ORDER BY id DESC LIMIT 1", (hop,)).fetchone()
+            if event is None:  # the canonical subject, or an alias older than the log
+                continue
+            cx.executemany(
+                "INSERT OR IGNORE INTO alias_rewrites (event_id, claim_id, old_subject) "
+                "VALUES (?, ?, ?)", [(event["id"], cid, hop) for cid in claim_ids])
+
     def add_alias(self, from_subject: str, to_subject: str, *, force: bool = False) -> dict:
         """Record that from_subject -> to_subject, and rewrite existing claims.
 
@@ -1264,7 +1278,8 @@ class Store:
         resolution cycle (e.g. A->B already exists and we're trying to add
         B->A), the alias is rejected with `note: 'would-create-cycle'`. An
         existing alias with a different target is not overwritten unless
-        ``force`` is set (`note: 'alias-exists'`).
+        ``force`` is set (`note: 'alias-exists'`); the claims it had merged
+        then move to the new target.
         """
         f = self.normalize_subject(from_subject)
         t = self.normalize_subject(to_subject)
@@ -1295,6 +1310,15 @@ class Store:
             }
         with self.tx() as cx:
             now = time.time()
+            affected = [r["id"] for r in cx.execute(
+                "SELECT id FROM claims WHERE subject = ?", (f,))]
+            if previous_to is not None:
+                # Claims merged by the alias being overwritten sit under its target.
+                affected += [r["id"] for r in cx.execute(
+                    "SELECT c.id FROM alias_rewrites ar JOIN claims c ON c.id = ar.claim_id "
+                    "WHERE c.subject = ? AND ar.event_id = (SELECT MAX(id) FROM alias_events "
+                    "WHERE alias_from = ? AND undone_at IS NULL)",
+                    (self.resolve_subject(previous_to), f))]
             cx.execute(
                 "INSERT OR REPLACE INTO subject_aliases (alias_from, canonical_to, created_at) "
                 "VALUES (?, ?, ?)",
@@ -1307,22 +1331,13 @@ class Store:
                 "VALUES (?, ?, ?, ?)",
                 (f, t, previous_to, now),
             ).lastrowid
-            affected = [
-                r["id"] for r in cx.execute(
-                    "SELECT id FROM claims WHERE subject = ?", (f,)
-                ).fetchall()
-            ]
-            cx.executemany(
-                "INSERT INTO alias_rewrites (event_id, claim_id, old_subject) VALUES (?, ?, ?)",
-                [(event_id, cid, f) for cid in affected],
-            )
+            self._log_alias_claims_tx(cx, affected, f)
             # Rewrite to the end of the chain: if `t` is itself an alias,
             # writing `t` would leave claims under a non-canonical subject.
-            cur = cx.execute(
-                "UPDATE claims SET subject = ? WHERE subject = ?",
-                (self.resolve_subject(t), f),
-            )
-            rewritten = cur.rowcount
+            target = self.resolve_subject(t)
+            cx.executemany("UPDATE claims SET subject = ? WHERE id = ?",
+                           [(target, cid) for cid in affected])
+            rewritten = len(affected)
             cache_cleared = (
                 _invalidate_cache_for_claims(cx, affected, cause="alias")
                 if affected else 0
@@ -1341,9 +1356,10 @@ class Store:
     def undo_alias(self, from_subject: str) -> dict:
         """Undo the most recent live merge of ``from_subject``.
 
-        Restores the old subject on every claim the merge rewrote that still
-        carries the merged-into subject (claims edited since are reported,
-        not touched), removes the alias (or restores the target it
+        Restores the old subject on every claim the merge covers, those added
+        under the alias since included, that still carries the merged-into
+        subject (claims moved since are reported, not touched), removes the
+        alias (or restores the target it
         overwrote), invalidates views citing the restored claims and marks
         their concepts stale.
         """
@@ -1370,10 +1386,6 @@ class Store:
             ).fetchall()
             restored = [r["claim_id"] for r in rewrites if r["subject"] == current_target]
             skipped = [r["claim_id"] for r in rewrites if r["subject"] != current_target]
-            for r in rewrites:
-                if r["claim_id"] in restored:
-                    cx.execute("UPDATE claims SET subject = ? WHERE id = ?",
-                               (r["old_subject"], r["claim_id"]))
             if event["previous_to"] is not None:
                 cx.execute(
                     "UPDATE subject_aliases SET canonical_to = ? WHERE alias_from = ?",
@@ -1384,6 +1396,11 @@ class Store:
             cx.execute("UPDATE alias_events SET undone_at = ? WHERE id = ?",
                        (time.time(), event["id"]))
             self._obsolete_alias_reviews_tx(cx, f, "alias undone")
+            # With the overwritten alias back in place, the claims belong to it.
+            self._log_alias_claims_tx(cx, restored, f)
+            back_to = self.resolve_subject(f)
+            cx.executemany("UPDATE claims SET subject = ? WHERE id = ?",
+                           [(back_to, cid) for cid in restored])
             if restored:
                 _invalidate_cache_for_claims(cx, restored, cause="alias_undo")
                 self._mark_concepts_stale_for_claims_tx(cx, restored, cause="alias_undo")
@@ -1437,6 +1454,7 @@ class Store:
         ``ask``, clear the cache themselves."""
         from .fidelity import check_fidelity, context_window
 
+        written_subject = self.normalize_subject(subject)
         canonical_subject = self.resolve_subject(subject)
         # Predicates get the same locale-aware rules: they are English words
         # in English corpora, Italian verbs in Italian corpora, etc.
@@ -1470,6 +1488,8 @@ class Store:
                  proposition, c_start, c_end),
             )
             claim_id = cur.lastrowid
+            if canonical_subject != written_subject:
+                self._log_alias_claims_tx(cx, [claim_id], written_subject)
             if issues:
                 self._enqueue_review_tx(
                     cx, "claim", claim_id, reason="fidelity",
@@ -1942,11 +1962,17 @@ class Store:
         self, *, subject: Optional[str] = None,
         status: Optional[str] = None, limit: int = 100,
     ) -> list[sqlite3.Row]:
+        """``subject`` matches through aliases: merging a subject leaves the
+        concepts written under it as they were."""
         sql = "SELECT * FROM concepts WHERE 1=1"
         params: list = []
         if subject is not None:
-            sql += " AND subject = ?"
-            params.append(subject)
+            canonical = self.resolve_subject(subject)
+            forms = {subject, canonical} | {
+                r["alias_from"] for r in self.list_aliases()
+                if self.resolve_subject(r["alias_from"]) == canonical}
+            sql += f" AND subject IN ({','.join('?' * len(forms))})"
+            params.extend(sorted(forms))
         if status is not None:
             sql += " AND status = ?"
             params.append(status)

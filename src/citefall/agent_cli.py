@@ -11,6 +11,7 @@ Every command emits a single JSON object on stdout with the envelope:
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Optional
 
@@ -2026,8 +2027,8 @@ def cmd_compose(args, store: Store) -> int:
 
     # Gaps: subjects present in retrieved claims but with no citeable concept
     retrieved_subjects = {r["subject"] for r in claim_rows}
-    concept_subjects = {c["subject"] for c in active_concepts}
-    concept_subjects.update(r["subject"] for r in attested_rows)
+    concept_subjects = {store.resolve_subject(c["subject"])
+                        for c in [*active_concepts, *attested_rows]}
     gaps = sorted(retrieved_subjects - concept_subjects)
 
     # WS-E.2: bucket retrieved claims by their predicate sense (or null).
@@ -2394,14 +2395,15 @@ def cmd_report_agent(args, store: Store) -> int:
     concepts_by_status = dict(cx.execute(
         "SELECT status, COUNT(*) FROM concepts GROUP BY status"
     ).fetchall())
+    # A concept keeps the subject it was written under when that is aliased.
+    concept_counts = Counter()
+    for r in cx.execute(
+        "SELECT subject, COUNT(*) AS n FROM concepts "
+        "WHERE status IN ('active', 'attested') GROUP BY subject"
+    ):
+        concept_counts[store.resolve_subject(r["subject"])] += r["n"]
     concepts_by_subject = [
-        {"subject": r["subject"], "count": r["n"]}
-        for r in cx.execute(
-            "SELECT subject, COUNT(*) AS n FROM concepts "
-            "WHERE status IN ('active', 'attested') GROUP BY subject "
-            "ORDER BY n DESC LIMIT 20"
-        ).fetchall()
-    ]
+        {"subject": s, "count": n} for s, n in concept_counts.most_common(20)]
 
     # Contradictions by disposition and open/resolved
     by_disposition = dict(cx.execute(
@@ -2437,12 +2439,9 @@ def cmd_report_agent(args, store: Store) -> int:
     no_concept_subjects = [
         r["subject"] for r in cx.execute(
             "SELECT subject, COUNT(*) AS n FROM claims "
-            "WHERE status = 'active' "
-            "AND subject NOT IN (SELECT subject FROM concepts "
-            "                    WHERE status IN ('active', 'attested')) "
-            "GROUP BY subject ORDER BY n DESC LIMIT 10"
-        ).fetchall()
-    ]
+            "WHERE status = 'active' GROUP BY subject ORDER BY n DESC"
+        ) if r["subject"] not in concept_counts
+    ][:10]
     scan_candidates_raw = cx.execute(
         "SELECT a.id AS a_id, b.id AS b_id, a.subject AS subject, "
         "  a.predicate AS a_pred, b.predicate AS b_pred, "

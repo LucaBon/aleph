@@ -360,7 +360,7 @@ def rebuild_concept(
 
     # create new concept
     new_id = store.add_concept(
-        subject=old["subject"],
+        subject=store.resolve_subject(old["subject"]),
         statement=best.statement,
         inference_type=best.inference_type,
         confidence=best.confidence,

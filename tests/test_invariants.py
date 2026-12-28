@@ -29,7 +29,7 @@ from hypothesis.stateful import (
 from citefall import authority
 from citefall.contradictions import dispose
 from citefall.db import Store
-from citefall.errors import SourceRetracted, SupersedeRefused
+from citefall.errors import ResolutionRefused, SourceRetracted, SupersedeRefused
 from citefall.query import _cache_view
 
 settings.register_profile(
@@ -52,6 +52,7 @@ class CascadeMachine(RuleBasedStateMachine):
         self._tmp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self._tmp.name) / "t.db")
         self.n_sources = 0
+        self.written_as = {}  # claim id -> the subject it was added under
 
     def teardown(self):
         self.store.close()
@@ -110,7 +111,8 @@ class CascadeMachine(RuleBasedStateMachine):
         end = data.draw(st.integers(start + 1, len(content)))
         assume(content[start:end].strip())  # add_claim refuses blank spans
         try:
-            self.store.add_claim(sid, subject, "has", content[start:end], start, end, 0.8)
+            cid = self.store.add_claim(sid, subject, "has", content[start:end], start, end, 0.8)
+            self.written_as[cid] = subject
         except SourceRetracted:
             assert self.store.is_source_retracted(sid)
 
@@ -220,6 +222,23 @@ class CascadeMachine(RuleBasedStateMachine):
             # acceptance of a bad state is what the invariant catches.
             assert "inactive" in str(e) or "not_active" in str(e), e
 
+    @precondition(lambda self: self._ids("SELECT id FROM contradictions"))
+    @rule(data=st.data())
+    def resolve_contradiction(self, data):
+        # any state, inactive members and earlier dispositions included
+        ct_id = data.draw(st.sampled_from(self._ids("SELECT id FROM contradictions")))
+        pair = self.store.conn.execute(
+            "SELECT claim_a_id, claim_b_id FROM contradictions WHERE id = ?", (ct_id,)
+        ).fetchone()
+        keep = data.draw(st.sampled_from(list(pair)))
+        active = self.store.get_claim(keep)["status"] == "active"
+        try:
+            self.store.resolve_contradiction(ct_id, keep)
+        except ResolutionRefused:
+            assert not active
+        else:
+            assert active
+
     # ---------- views ----------
 
     @precondition(lambda self: self._active_claims())
@@ -241,6 +260,14 @@ class CascadeMachine(RuleBasedStateMachine):
             return
         violations = self.store.check_invariants()
         assert violations == [], violations
+
+    @invariant()
+    def every_claim_is_where_its_subject_resolves(self):
+        # Whatever merges, overwrites and undos happened, and in what order.
+        if not hasattr(self, "store"):
+            return
+        for row in self.store.conn.execute("SELECT id, subject FROM claims"):
+            assert row["subject"] == self.store.resolve_subject(self.written_as[row["id"]])
 
 
 TestCascade = CascadeMachine.TestCase
