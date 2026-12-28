@@ -236,6 +236,10 @@ class QueryResult:
     # Cited claims that are retracted. Under ``include_retracted`` they are
     # checked like any other, so only this (and a note in the answer) tells.
     retracted_claim_ids_used: list[int] = field(default_factory=list)
+    # Cited claims the synthesizer wasn't given: retrieval missed them or the
+    # context filter left them out. Their verdicts stand; a note in the answer
+    # names them. Uncitable refs are flagged instead, and not listed here.
+    claim_ids_not_shown: list[int] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -969,9 +973,11 @@ def query(
                 pass
             used = json.loads(cached["claim_ids"])
             considered = json.loads(cached["considered_claim_ids"] or "[]")
+            # nothing recorded (a view older than the column): can't tell
+            not_shown = sorted(set(used) - set(considered)) if considered else []
             return QueryResult(
                 query=question,
-                answer=cached["response"],
+                answer=_note_not_shown(cached["response"], not_shown),
                 citations=[],
                 claim_ids_used=used,
                 concept_ids_used=concept_ids_cached,
@@ -981,6 +987,7 @@ def query(
                         store, considered, bool((context or {}).get("include_retracted")))
                     - set(used)),
                 counter_evidence=counter_evidence(store, used, context),
+                claim_ids_not_shown=not_shown,
             )
 
     # 1. retrieve claims, filtered by context (retracted, jurisdiction, date, domain)
@@ -1114,6 +1121,10 @@ def query(
         annotated += ("\n\n---\n**Retracted claims cited** (the context sets "
                       "`include_retracted`): " + ", ".join(map(str, admitted)))
 
+    not_shown = sorted(
+        i for k, i in cited - rejected.keys() if k == "claim" and i not in retrieved_ids)
+    annotated = _note_not_shown(annotated, not_shown)
+
     # What the prose rests on: every existing claim or concept it cites, shown
     # to the synthesizer or not. IDs that don't exist are left out here, and
     # keep the view out of the cache (see _cache_view).
@@ -1145,6 +1156,7 @@ def query(
         claim_ids_unused=sorted(retrieved_ids - set(claim_ids_used)),
         counter_evidence=counter_evidence(store, claim_ids_used, context),
         retracted_claim_ids_used=retracted_used,
+        claim_ids_not_shown=not_shown,
     )
 
 
@@ -1270,6 +1282,19 @@ def _aggregate_verdict(verdicts) -> str:
 
 _FLAGS_FOOTER = "\n\n---\n**Verifier flags:**"
 _ERROR_FLAG = "\n- [ERROR] `["  # how _annotate_answer lists a failed verifier call
+
+
+_NOT_SHOWN_NOTE = "\n\n---\n**Cited but not shown to the model**"
+
+
+def _note_not_shown(answer: str, claim_ids: list[int]) -> str:
+    """Name the cited claims the synthesizer wasn't given. Bare IDs, since a
+    citation token would read as part of the prose. A cached answer already
+    has the note, unless an earlier version wrote it."""
+    if not claim_ids or _NOT_SHOWN_NOTE in answer:
+        return answer
+    return (f"{answer}{_NOT_SHOWN_NOTE} (not retrieved for this question, or outside "
+            f"its context): claims {', '.join(map(str, claim_ids))}")
 
 
 def _annotate_answer(answer: str, citations: list[Citation]) -> str:

@@ -4,6 +4,7 @@
 
 - `ask` now reads mixed and repeated citations (`[claim:7,concept:3]`, `[claim:1, claim:2]`). They used to go unverified, and the cached answer survived the retraction of its source. Affected cached answers are regenerated, and `invariant-check` reports them.
 - `ask` flags a citation of anything that can't be cited: a retracted or superseded claim, a concept that isn't `active` or `attested`, an ID that doesn't exist. The sentence gets the new verdict `UNCITABLE` in the answer's flags and in `--json`, without an LLM call. Such a sentence could read as `GROUNDED`, because the verifier only compared it with the claim's span; an unknown claim ID was `UNGROUNDED`. `--no-verify` flags them too. With `include_retracted`, retracted claims are still checked as usual, and the answer and `retracted_claim_ids_used` name them.
+- `ask` says when an answer cites a claim the model wasn't given, for example one that `--context` leaves out: a note in the answer and `claim_ids_not_shown` in `--json`. The verdict doesn't change. Answers already cached get the note too.
 - An ingest whose extraction fails reports `failed` or `partial` (and exits 1) instead of `ingested`. Ingesting the file again retries only the missing chunks. A file whose extraction failed under an earlier version still reads as "already ingested": run `aleph remove` on it, then ingest it again.
 - An answer whose verifier call failed is no longer cached.
 - Changing a source's metadata or a claim's conditions drops the cached answers citing them.
