@@ -25,6 +25,7 @@
 - A confidence outside 0-1 is refused (`invalid_confidence`); `ingest` drops and reports such a claim. Values already stored are not changed.
 - The fidelity checker tells 5 from -5 and $5 from €5. A wrong sign flags a claim for review, but doesn't by itself reject a sentence ("fell 5%" is a fair reading of "-5%"). Run `aleph claim-fidelity-check --all --enqueue` to check existing claims.
 - `concept-add` without an API key no longer leaves a draft behind.
+- An `active` concept that `concept-validate` finds `UNGROUNDED` goes `stale` and is queued for review (reason `ungrounded`): views citing it are dropped and contradictions it justified reopen. It used to stay citable. `PARTIAL` and unreadable replies change no status, and neither does the check on an `attested` concept. Concepts already marked `UNGROUNDED` stay `active` until validated again.
 - Invalid input gives an error instead of a crash: `--context` that isn't an object or has mistyped values, claim ids that aren't numbers, a support listed twice, a conflicting `--locale` on `stats` and other API-mode commands, missing or malformed LLM fixtures. `counter-evidence --context` takes ISO dates. Mistyped source metadata, which `source-authority-set` stores with a warning, no longer breaks `compose`.
 
 ## 0.1.0

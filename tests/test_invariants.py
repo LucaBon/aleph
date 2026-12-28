@@ -27,6 +27,7 @@ from hypothesis.stateful import (
 )
 
 from citefall import authority
+from citefall.concepts import validate_concept
 from citefall.contradictions import dispose
 from citefall.db import Store
 from citefall.errors import ResolutionRefused, SourceRetracted, SupersedeRefused
@@ -41,6 +42,15 @@ settings.register_profile(
     suppress_health_check=[HealthCheck.too_slow],
 )
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "default"))
+
+
+class _VerdictLLM:
+    def __init__(self, verdict):
+        self.verdict = verdict
+
+    def complete_json(self, system, user):
+        return {"verdict": self.verdict, "reason": "r"}
+
 
 SUBJECTS = ["battery", "batteries", "cell", "pack", "motor"]
 WORDS = ["retains", "capacity", "ninety", "percent", "after", "miles", "degrades", "slowly"]
@@ -177,6 +187,16 @@ class CascadeMachine(RuleBasedStateMachine):
                                      [(s, "premise") for s in supports])
         if attest:
             self.store.attest_concept(cid, attested_by="test", rationale="checked")
+
+    @precondition(lambda self: self._ids("SELECT id FROM concepts"))
+    @rule(data=st.data(), verdict=st.sampled_from(["GROUNDED", "UNGROUNDED"]))
+    def validate_concept(self, data, verdict):
+        cid = data.draw(st.sampled_from(self._ids("SELECT id FROM concepts")))
+        was_active = self.store.get_concept(cid)["status"] == "active"
+        validate_concept(self.store, _VerdictLLM(verdict), cid)
+        if was_active and verdict == "UNGROUNDED":
+            assert self.store.get_concept(cid)["status"] == "stale"
+            assert self.store.open_concept_review(cid, "ungrounded") is not None
 
     @precondition(lambda self: self._ids(
         "SELECT id FROM concepts WHERE status IN ('active','attested')"))
@@ -416,30 +436,25 @@ def test_redisposing_replicate_never_compounds_confidence(store):
     assert store.check_invariants() == []
 
 
-class _GroundedLLM:
-    def complete_json(self, system, user):
-        return {"verdict": "GROUNDED", "reason": "ok"}
-
-
 def test_validate_does_not_revive_superseded_or_invalidated_concepts(store):
-    from citefall.concepts import invalidate_concept, validate_concept
+    from citefall.concepts import invalidate_concept
 
     sid = store.add_source("a.txt", "cells degrade slowly; packs degrade fast")
     a = _claim(store, sid, "cells degrade slowly")
     old = store.add_concept("battery", "old", "summary", 0.7, [(a, "premise")])
     new = store.add_concept("battery", "new", "summary", 0.7, [(a, "premise")])
     store.update_concept_status(old, "superseded", superseded_by=new)
-    validate_concept(store, _GroundedLLM(), old)
+    validate_concept(store, _VerdictLLM("GROUNDED"), old)
     row = store.get_concept(old)
     assert row["status"] == "superseded" and row["superseded_by"] == new
 
     invalidate_concept(store, new, "wrong scope")
-    validate_concept(store, _GroundedLLM(), new)
+    validate_concept(store, _VerdictLLM("GROUNDED"), new)
     row = store.get_concept(new)
     assert row["status"] == "invalidated"
 
     fresh = store.add_concept("battery", "fresh", "summary", 0.7, [(a, "premise")])
-    validate_concept(store, _GroundedLLM(), fresh)
+    validate_concept(store, _VerdictLLM("GROUNDED"), fresh)
     assert store.get_concept(fresh)["status"] == "active"
 
 

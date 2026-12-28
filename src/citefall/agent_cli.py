@@ -507,6 +507,10 @@ def cmd_review_resolve(args, store: Store) -> int:
     out = _review_dict(store.get_review(args.review_id))
     if args.decision == "rejected":
         out["next_step"] = _REJECT_NEXT_STEP[row["item_type"]]
+    elif row["item_type"] == "concept" and row["reason"] == "ungrounded":
+        out["next_step"] = ("the concept stays stale: to use it again, rebuild it "
+                            "(concept-rebuild), or add it anew and vouch for it "
+                            "(concept-add --skip-validation, then concept-attest)")
     _ok(out)
     return 0
 
@@ -1378,12 +1382,18 @@ def cmd_concept_validate(args, store: Store) -> int:
     verdict, reason = validate_concept(store, llm, args.concept_id)
     updated = store.get_concept(args.concept_id)
 
-    _ok({
+    out = {
         "concept_id": args.concept_id,
         "status": updated["status"],
         "validation_verdict": verdict,
         "validation_reason": reason,
-    })
+    }
+    if row["status"] == "active" and updated["status"] == "stale":
+        review = store.open_concept_review(args.concept_id, "ungrounded")
+        out["review_id"] = review["id"] if review else None
+        out["note"] = ("the concept can't be cited any more: views citing it were "
+                       "dropped and contradictions it justified are open again")
+    _ok(out)
     return 0
 
 
@@ -2794,7 +2804,8 @@ def register_agent_commands(subparsers, common) -> set[str]:
     p.set_defaults(func=cmd_concept_attest)
 
     p = _add("concept-validate",
-             help="re-run validation on a concept (LLM)")
+             help="re-run validation on a concept (LLM); an active one "
+                  "found UNGROUNDED goes stale and is queued for review")
     p.add_argument("concept_id", type=int)
     p.set_defaults(func=cmd_concept_validate)
 

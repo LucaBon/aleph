@@ -1616,6 +1616,14 @@ class Store:
             (claim_id, reason),
         ).fetchone()
 
+    def open_concept_review(self, concept_id: int, reason: str) -> Optional[sqlite3.Row]:
+        """The open review item for ``concept_id`` with ``reason``, if any."""
+        return self.conn.execute(
+            "SELECT * FROM review_queue WHERE item_type = 'concept' AND concept_id = ? "
+            "AND reason = ? AND status = 'open'",
+            (concept_id, reason),
+        ).fetchone()
+
     def get_review(self, review_id: int) -> Optional[sqlite3.Row]:
         return self.conn.execute(
             "SELECT * FROM review_queue WHERE id = ?", (review_id,)).fetchone()
@@ -2017,6 +2025,26 @@ class Store:
                 _reopen_contradictions_for_concepts_tx(
                     cx, [concept_id], cause=f"concept_{status}",
                 )
+
+    def demote_ungrounded_concept(self, concept_id: int, reason: str) -> Optional[int]:
+        """Take an ``active`` concept that failed revalidation out of use:
+        it goes ``stale``, the views citing it are dropped, the contradictions
+        it justifies reopen, and it is queued for review (reason
+        ``ungrounded``). Returns the review id, or None, changing nothing, if
+        the concept is not ``active`` any more."""
+        with self.tx() as cx:
+            cur = cx.execute(
+                "UPDATE concepts SET status = 'stale', validation_verdict = 'UNGROUNDED', "
+                "validation_reason = ?, last_validated_at = ? "
+                "WHERE id = ? AND status = 'active'",
+                (reason, time.time(), concept_id))
+            if cur.rowcount == 0:
+                return None
+            _invalidate_cache_for_concepts(cx, [concept_id], cause="concept_ungrounded")
+            _reopen_contradictions_for_concepts_tx(cx, [concept_id], cause="concept_ungrounded")
+            return self._enqueue_review_tx(
+                cx, "concept", concept_id, reason="ungrounded",
+                details={"validation_reason": reason})
 
     def _require_active_supports_tx(self, cx: sqlite3.Connection, concept_id: int) -> None:
         """Refuse to make a concept citable while any support claim is inactive."""

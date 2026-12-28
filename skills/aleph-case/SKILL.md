@@ -91,7 +91,7 @@ Verify with `aleph --db $DB view-get "<same question verbatim>"` — the `cached
 
 When `ANTHROPIC_API_KEY` is absent, the following steps from the full Aleph pipeline are unavailable; list them explicitly:
 
-- `concept-validate` — promotes draft concepts to `active` via the GROUNDED / PARTIAL / UNGROUNDED verdict over the union of supporting spans.
+- `concept-validate` — promotes draft concepts to `active` via the GROUNDED / PARTIAL / UNGROUNDED verdict over the union of supporting spans. An `active` concept found UNGROUNDED goes `stale` and into the review queue.
 - `aleph ask` — same case question with per-sentence verification against cited spans; would yield the "Verifier flags" footer.
 - `contradiction-scan` — if new claims have been added since the last scan.
 - `claim-condition-extract` — to tighten retrieval via scope/method/sample conditions.
