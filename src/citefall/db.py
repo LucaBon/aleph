@@ -2525,36 +2525,37 @@ class Store:
     ) -> str:
         """Walk the alias chain for ``predicate`` inside an open transaction.
 
-        Tries domain-specific rows first, then ``*`` wildcards. Cycle-guarded
-        with a 10-step ceiling, mirroring :meth:`resolve_subject`.
+        Tries domain-specific rows first, then ``*`` wildcards. Cycle-guarded,
+        mirroring :meth:`resolve_subject`.
         """
         return self._predicate_chain(cx, predicate, domain)[-1]
 
     def _predicate_chain(
         self, cx: sqlite3.Connection, predicate: str, domain: Optional[str],
     ) -> list[str]:
-        """Every predicate visited while resolving ``predicate`` (inclusive)."""
+        """Every predicate visited while resolving ``predicate`` (inclusive).
+
+        Followed to its end however long it is: stopping early would leave
+        claims under an alias and let a cycle past the check in
+        add_predicate_alias."""
         chain = [predicate]
-        s = predicate
-        for _ in range(10):
+        while True:
             row = None
             if domain:
                 row = cx.execute(
                     "SELECT canonical_to FROM predicate_aliases "
                     "WHERE alias_from = ? AND domain = ?",
-                    (s, domain),
+                    (chain[-1], domain),
                 ).fetchone()
             if row is None:
                 row = cx.execute(
                     "SELECT canonical_to FROM predicate_aliases "
                     "WHERE alias_from = ? AND domain = '*'",
-                    (s,),
+                    (chain[-1],),
                 ).fetchone()
-            if not row or row["canonical_to"] in chain:
-                break
-            s = row["canonical_to"]
-            chain.append(s)
-        return chain
+            if not row or row["canonical_to"] in chain:  # end, or cycle guard
+                return chain
+            chain.append(row["canonical_to"])
 
     def resolve_predicate(
         self, predicate: str, *, domain: Optional[str] = None,
@@ -2562,7 +2563,7 @@ class Store:
         """Normalize then resolve through the predicate alias table.
 
         Domain-specific rows are tried first and fall back to the ``*``
-        wildcard. Transitive resolution with a 10-step cycle guard. If
+        wildcard. Transitive resolution with a cycle guard. If
         ``domain`` is ``None`` only ``*`` aliases apply.
         """
         s = self.normalize_subject(predicate)
@@ -2574,15 +2575,17 @@ class Store:
         """Record that ``(domain, from_predicate) -> to_predicate``.
 
         Both sides are normalized via :meth:`normalize_subject`. The alias is
-        rejected if it would create a per-domain resolution cycle. On success,
-        atomically rewrites every matching claim's predicate, invalidates
+        rejected if it would create a resolution cycle, for ``*`` in any domain
+        that falls back to it. On success, atomically rewrites every matching
+        claim's predicate as its source's domain resolves it, invalidates
         cached views that cite affected claims, and marks dependent concepts
         stale — all in one transaction.
 
         Returns ``{"claims_rewritten": N, "cache_cleared": bool, "domain":
         str, "from_canonical": str, "to_canonical": str}`` on success, or
         ``{"claims_rewritten": 0, "cache_cleared": False,
-        "note": "would-create-cycle"}`` if the alias would form a cycle.
+        "note": "would-create-cycle", "cycle_domain": str}`` if the alias would
+        form a cycle in ``cycle_domain``.
         """
         if domain != "*" and domain not in self._VALID_DOMAINS:
             raise ValueError(
@@ -2597,46 +2600,47 @@ class Store:
                 "domain": domain, "from_canonical": f, "to_canonical": t,
                 "note": "no-op",
             }
+        # A `*` alias also applies in every domain with no alias of its own for
+        # `f`, where the rest of the chain can be different.
+        scopes = [domain]
+        if domain == "*":
+            scopes += [r["domain"] for r in self.conn.execute(
+                "SELECT DISTINCT domain FROM predicate_aliases WHERE domain != '*' "
+                "AND domain NOT IN (SELECT domain FROM predicate_aliases WHERE alias_from = ?) "
+                "ORDER BY domain", (f,))]
         # cycle check: if resolving `t` through the current alias chain ever
         # passes through `f` (not just ends there), adding f -> t would loop.
-        chain = self._predicate_chain(self.conn, t, domain)
-        if f in chain:
-            return {
-                "claims_rewritten": 0, "cache_cleared": False,
-                "domain": domain, "from_canonical": f, "to_canonical": t,
-                "note": "would-create-cycle",
-            }
+        for scope in scopes:
+            if f in self._predicate_chain(self.conn, t, scope):
+                return {
+                    "claims_rewritten": 0, "cache_cleared": False,
+                    "domain": domain, "from_canonical": f, "to_canonical": t,
+                    "note": "would-create-cycle", "cycle_domain": scope,
+                }
         with self.tx() as cx:
             cx.execute(
                 "INSERT OR REPLACE INTO predicate_aliases "
                 "(domain, alias_from, canonical_to, created_at) VALUES (?, ?, ?, ?)",
                 (domain, f, t, time.time()),
             )
-            # Find every active claim whose predicate matches `f` and whose
-            # source belongs to this domain (or `*` wildcard rewrites all).
-            if domain == "*":
-                affected_rows = cx.execute(
-                    "SELECT id FROM claims WHERE predicate = ?", (f,),
-                ).fetchall()
-            else:
-                affected_rows = cx.execute(
-                    "SELECT c.id FROM claims c "
-                    "LEFT JOIN source_metadata sm ON sm.source_id = c.source_id "
-                    "WHERE c.predicate = ? AND sm.domain = ?",
-                    (f, domain),
-                ).fetchall()
-            affected = [r["id"] for r in affected_rows]
-            rewritten = 0
+            # Every claim under `f` in this domain (or in any, for `*`) moves to
+            # where `f` now ends in its own source's domain, whose aliases come
+            # before `*`: claims never sit under a predicate that is an alias.
+            by_domain: dict[Optional[str], list[int]] = {}
+            for r in cx.execute(
+                "SELECT c.id, sm.domain FROM claims c "
+                "LEFT JOIN source_metadata sm ON sm.source_id = c.source_id "
+                "WHERE c.predicate = ? AND (? = '*' OR sm.domain = ?)",
+                (f, domain, domain),
+            ):
+                by_domain.setdefault(r["domain"], []).append(r["id"])
+            for claim_domain, ids in by_domain.items():
+                end = self._predicate_chain(cx, f, claim_domain)[-1]
+                cx.executemany("UPDATE claims SET predicate = ? WHERE id = ?",
+                               [(end, cid) for cid in ids])
+            affected = [cid for ids in by_domain.values() for cid in ids]
             cache_cleared = 0
             if affected:
-                placeholders = ",".join("?" for _ in affected)
-                # Rewrite to the end of t's chain, so claims never sit under
-                # a predicate that is itself an alias.
-                cur = cx.execute(
-                    f"UPDATE claims SET predicate = ? WHERE id IN ({placeholders})",
-                    [chain[-1], *affected],
-                )
-                rewritten = cur.rowcount
                 cache_cleared = _invalidate_cache_for_claims(
                     cx, affected, cause="predicate_alias",
                 )
@@ -2644,7 +2648,7 @@ class Store:
                     cx, affected, cause="predicate_alias",
                 )
         return {
-            "claims_rewritten": rewritten,
+            "claims_rewritten": len(affected),
             "cache_cleared": cache_cleared > 0,
             "domain": domain,
             "from_canonical": f,
@@ -2672,9 +2676,27 @@ class Store:
 
         Does NOT un-rewrite previously rewritten claims — alias commitments
         mirror :meth:`add_alias` semantics.
+
+        Without its own alias, a domain falls back to the ``*`` one. If that
+        would close a cycle, nothing is removed: ``{"removed": False, "note":
+        "would-create-cycle", ...}``. Removing a ``*`` alias is never refused.
         """
         f = self.normalize_subject(from_predicate)
         with self.tx() as cx:
+            if domain != "*":
+                fallback = cx.execute(
+                    "SELECT canonical_to FROM predicate_aliases "
+                    "WHERE domain = '*' AND alias_from = ?", (f,),
+                ).fetchone()
+                own = cx.execute(
+                    "SELECT 1 FROM predicate_aliases "
+                    "WHERE domain = ? AND alias_from = ?", (domain, f),
+                ).fetchone()
+                if own and fallback and f in self._predicate_chain(
+                        cx, fallback["canonical_to"], domain):
+                    return {"removed": False, "note": "would-create-cycle",
+                            "domain": domain, "from_canonical": f,
+                            "fallback_to": fallback["canonical_to"]}
             cur = cx.execute(
                 "DELETE FROM predicate_aliases "
                 "WHERE domain = ? AND alias_from = ?",
