@@ -12,6 +12,20 @@
 - Search keeps accented letters ("responsabilità") and short numbers ("articolo 52"), splits words at apostrophes ("dell'ente"), and ignores common Italian function words. In keyword search a number matches whole: "52" no longer finds "1952".
 - With locale `it`, "l'omicidio" and "omicidio" are the same subject. It used to become "lomicidio"; a store that already has such a subject keeps it until you run `aleph alias-add lomicidio omicidio`.
 - `contradiction-dispose` refuses the same claim as `--keep` and `--drop`. `contradiction-resolve --drop` on a disputed contradiction no longer leaves it open.
+- `contradiction-resolve --keep` refuses an inactive claim, and replaces an earlier disposition whole (rule, rationale concept and replicate bump); the response names it in `replaced_disposition`.
+- A contradiction with a retracted or superseded side no longer counts as open in `contradiction-list`, `stats` and `report`, since nothing can be decided about it. It counts again if that claim comes back. `contradiction-list --all` names the inactive side in `inactive_claim_ids`.
+- `contradiction-scan --since` also compares new claims with old ones. `contradiction-scan` and `lint` report the pairs whose LLM call failed (`pairs_failed`, `errors`).
+- Opposite predicates such as "causes" / "prevents" are recognized, also when both claims have the same object.
+- `ask` and `compose` keep searching when `--context` rejects the best-ranked claims. They used to filter only the first `-k`, and could find nothing.
+- `ask` uses attested concepts, not just active ones; `ask --json` reports `concept_ids_used`. Linked replications (1-2-3 and 3-4) are one group. Answers already cached stay as they are: run `aleph clear-cache` to regenerate them.
+- A plural search term also finds the singular that subjects are stored in ("batteries", "aggravanti").
+- `ingest` no longer stores a claim twice when it falls in the overlap between two chunks. Duplicates already stored remain.
+- `source-add` returns the id (and path) of the source that has the same content. It used to return another version of the file, or null.
+- `alias-undo` also restores claims added after the merge, and `alias-add --force` moves the claims already merged. Neither covers claims added through an alias under an earlier version: which subject they were written under was not recorded. `concept-list --subject` finds concepts written under an aliased subject.
+- A confidence outside 0-1 is refused (`invalid_confidence`); `ingest` drops and reports such a claim. Values already stored are not changed.
+- The fidelity checker tells 5 from -5 and $5 from €5. A wrong sign flags a claim for review, but doesn't by itself reject a sentence ("fell 5%" is a fair reading of "-5%"). Run `aleph claim-fidelity-check --all --enqueue` to check existing claims.
+- `concept-add` without an API key no longer leaves a draft behind.
+- Invalid input gives an error instead of a crash: `--context` that isn't an object or has mistyped values, claim ids that aren't numbers, a support listed twice, a conflicting `--locale` on `stats` and other API-mode commands, missing or malformed LLM fixtures. `counter-evidence --context` takes ISO dates. Mistyped source metadata, which `source-authority-set` stores with a warning, no longer breaks `compose`.
 
 ## 0.1.0
 
