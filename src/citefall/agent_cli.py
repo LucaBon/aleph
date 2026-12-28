@@ -140,10 +140,11 @@ def cmd_source_add(args, store: Store) -> int:
     text = path.read_text(encoding="utf-8", errors="replace")
     source_id = store.add_source(str(path), text)
     if source_id is None:
-        # already ingested — find existing
-        existing = [r for r in store.list_sources() if r["path"] == str(path)]
-        eid = existing[0]["id"] if existing else None
-        _ok({"status": "already_ingested", "source_id": eid, "length": len(text)})
+        # Same content, wherever it was added from: the path may differ, and
+        # other versions of this file may be stored under it.
+        existing = store.find_source(text)
+        _ok({"status": "already_ingested", "source_id": existing["id"],
+             "path": existing["path"], "length": len(text)})
         return 0
     _ok({"status": "ingested", "source_id": source_id, "length": len(text)})
     return 0
