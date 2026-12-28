@@ -36,21 +36,37 @@ def default_model() -> str:
 
 
 # First-party API list prices, USD per million tokens: (input, output).
-# Cache writes (5-minute TTL) bill at 1.25x input, cache reads at 0.1x input.
-# Taken from Anthropic's model/pricing table as cached 2026-06-24; re-check
-# before quoting costs. A model missing here reports cost as unknown (None)
-# rather than a guess.
+# Cache writes (5-minute TTL) bill at 1.25x input; for cache reads see below.
+# From https://platform.claude.com/docs/en/about-claude/pricing on 2026-12-28;
+# re-check before quoting costs. A model missing here reports cost as unknown
+# (None) rather than a guess. claude-haiku-5-5 is left out on purpose: its
+# price depends on each prompt's length, which Usage doesn't keep.
 PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
+    "claude-fable-5-2": (8.0, 40.0),
     "claude-fable-5-1": (10.0, 50.0),
     "claude-fable-5": (10.0, 50.0),
+    "claude-opus-5-6": (4.0, 20.0),
     "claude-opus-5-5": (4.0, 20.0),
     "claude-opus-5": (5.0, 25.0),
     "claude-opus-4-8": (5.0, 25.0),
     "claude-opus-4-7": (5.0, 25.0),
     "claude-opus-4-6": (5.0, 25.0),
+    "claude-sonnet-5-6": (2.0, 10.0),
+    "claude-sonnet-5-5": (2.0, 10.0),
     "claude-sonnet-5": (2.0, 10.0),
     "claude-sonnet-4-6": (3.0, 15.0),
     "claude-haiku-4-5": (1.0, 5.0),
+}
+
+# Price of a cache read, as a multiple of the input price.
+CACHE_READ_MULTIPLIER = 0.1
+CACHE_READ_MULTIPLIERS: dict[str, float] = {
+    "claude-fable-5-2": 0.025,
+    "claude-fable-5-1": 0.025,
+    "claude-opus-5-6": 0.05,
+    "claude-opus-5-5": 0.05,
+    "claude-sonnet-5-6": 0.05,
+    "claude-sonnet-5-5": 0.05,
 }
 
 
@@ -86,10 +102,11 @@ def cost_usd(model: str, usage: Usage) -> Optional[float]:
     if price is None:
         return None
     inp, out = price
+    cache_read = CACHE_READ_MULTIPLIERS.get(model, CACHE_READ_MULTIPLIER)
     return (
         usage.input_tokens * inp
         + usage.cache_creation_input_tokens * inp * 1.25
-        + usage.cache_read_input_tokens * inp * 0.1
+        + usage.cache_read_input_tokens * inp * cache_read
         + usage.output_tokens * out
     ) / 1_000_000
 
