@@ -11,13 +11,14 @@ Every command emits a single JSON object on stdout with the envelope:
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Optional
 
-from .db import Store
+from .db import _OPEN_SQL, Store
 from .errors import (
-    DuplicateContent, InactiveCitation, RetractionRefused, SourceRetracted,
-    SupersedeRefused, UncitableConcept,
+    DuplicateContent, InactiveCitation, ResolutionRefused, RetractionRefused,
+    SourceRetracted, SupersedeRefused, UncitableConcept,
 )
 
 
@@ -30,6 +31,17 @@ def _err(code: str, message: str, **details) -> None:
     if details:
         err["details"] = details
     print(json.dumps({"ok": False, "error": err}, ensure_ascii=False, default=str))
+
+
+def _parse_claim_ids(raw: str) -> Optional[list[int]]:
+    """Comma-separated claim ids; None (after emitting the error) if any isn't
+    an integer."""
+    try:
+        return [int(x) for x in raw.split(",") if x.strip()]
+    except ValueError:
+        _err("invalid_claim_ids", "claim ids must be comma-separated integers",
+             claim_ids=raw)
+        return None
 
 
 def _parse_id_tag_pairs(
@@ -128,10 +140,11 @@ def cmd_source_add(args, store: Store) -> int:
     text = path.read_text(encoding="utf-8", errors="replace")
     source_id = store.add_source(str(path), text)
     if source_id is None:
-        # already ingested — find existing
-        existing = [r for r in store.list_sources() if r["path"] == str(path)]
-        eid = existing[0]["id"] if existing else None
-        _ok({"status": "already_ingested", "source_id": eid, "length": len(text)})
+        # Same content, wherever it was added from: the path may differ, and
+        # other versions of this file may be stored under it.
+        existing = store.find_source(text)
+        _ok({"status": "already_ingested", "source_id": existing["id"],
+             "path": existing["path"], "length": len(text)})
         return 0
     _ok({"status": "ingested", "source_id": source_id, "length": len(text)})
     return 0
@@ -412,21 +425,12 @@ def cmd_claim_fidelity_check(args, store: Store) -> int:
 def cmd_counter_evidence(args, store: Store) -> int:
     """The agent-mode counterpart of ask's counter-evidence check: given the
     claims an answer cites, the uncited sides of their live conflicts."""
-    from .query import counter_evidence
+    from .query import counter_evidence, parse_context
 
-    try:
-        ids = [int(x) for x in args.claim_ids.split(",") if x.strip()]
-    except ValueError:
-        _err("invalid_claim_ids", "--claim-ids must be comma-separated integers",
-             claim_ids=args.claim_ids)
+    ids = _parse_claim_ids(args.claim_ids)
+    if ids is None:
         return 1
-    ctx = None
-    if args.context:
-        try:
-            ctx = json.loads(args.context)
-        except json.JSONDecodeError as e:
-            _err("invalid_context", f"--context is not valid JSON: {e}")
-            return 1
+    ctx = parse_context(args.context)
     _ok({"claim_ids": ids, "counter_evidence": counter_evidence(store, ids, ctx)})
     return 0
 
@@ -503,6 +507,11 @@ def cmd_review_resolve(args, store: Store) -> int:
     out = _review_dict(store.get_review(args.review_id))
     if args.decision == "rejected":
         out["next_step"] = _REJECT_NEXT_STEP[row["item_type"]]
+    elif (row["item_type"] == "concept" and row["reason"] == "ungrounded"
+          and store.get_concept(row["concept_id"])["status"] == "stale"):
+        out["next_step"] = ("the concept stays stale: to use it again, rebuild it "
+                            "(concept-rebuild), or add it anew and vouch for it "
+                            "(concept-add --skip-validation, then concept-attest)")
     _ok(out)
     return 0
 
@@ -737,7 +746,9 @@ def cmd_contradiction_add(args, store: Store) -> int:
              "cannot contradict a claim with itself",
              claim_id=claim_a)
         return 1
-    if a["object"].strip().lower() == b["object"].strip().lower():
+    from .contradictions import predicates_negate
+    if (a["object"].strip().lower() == b["object"].strip().lower()
+            and not predicates_negate(store, a["predicate"], b["predicate"])):
         _err(
             "contradiction_invalid",
             "claims have identical objects — nothing to contradict",
@@ -818,6 +829,8 @@ def cmd_contradiction_list(args, store: Store) -> int:
         entry = {
             "contradiction_id": r["id"],
             "status": r["status"],
+            # open, but not a live conflict while one side is out
+            "inactive_claim_ids": [c["id"] for c in (a, b) if c and c["status"] != "active"],
             "cross_subject": bool(cross_flag),
             "relation_kind": r["relation_kind"] if "relation_kind" in r.keys() else None,
             "claim_a": {"id": a["id"], "subject": a["subject"],
@@ -894,14 +907,17 @@ def cmd_contradiction_resolve(args, store: Store) -> int:
         except SupersedeRefused as e:
             _err(e.code, str(e), claim_id=e.claim_id)
             return 1
-    with store.tx() as cx:
-        cx.execute(
-            "UPDATE contradictions SET status = 'resolved', resolved_to = ? WHERE id = ?",
-            (args.keep, args.contradiction_id),
-        )
-        from .db import _invalidate_cache_for_contradiction_tx
-        _invalidate_cache_for_contradiction_tx(cx, args.contradiction_id, cause="resolve")
-    _ok({"resolved": args.contradiction_id, "kept": args.keep, "superseded": args.drop})
+    try:
+        store.resolve_contradiction(args.contradiction_id, args.keep)
+    except ResolutionRefused as e:
+        _err(e.code, str(e), contradiction_id=args.contradiction_id, keep=args.keep)
+        return 1
+    out = {"resolved": args.contradiction_id, "kept": args.keep, "superseded": args.drop}
+    after = store.conn.execute("SELECT disposition FROM contradictions WHERE id = ?",
+                               (args.contradiction_id,)).fetchone()["disposition"]
+    if (crow["disposition"] or "unresolved") not in ("unresolved", after):
+        out["replaced_disposition"] = crow["disposition"]
+    _ok(out)
     return 0
 
 
@@ -950,10 +966,13 @@ def cmd_view_cache(args, store: Store) -> int:
     from .verifier import SUPPORTED, UNSUPPORTED, default_entailer
     from .views import check_view, verification_record
 
+    declared = _parse_claim_ids(args.claim_ids)
+    if declared is None:
+        return 1
     refs = _parse_citations(args.response)
     # The text decides what the view depends on: an ID left out of --claim-ids
     # would otherwise survive that claim's retraction.
-    claim_ids = sorted({int(x) for x in args.claim_ids.split(",") if x.strip()}
+    claim_ids = sorted(set(declared)
                        | {i for kind, i in refs if kind == "claim"})
     concept_ids = sorted({i for kind, i in refs if kind == "concept"})
     if not refs:
@@ -1129,6 +1148,13 @@ def cmd_concept_add(args, store: Store) -> int:
             )
             return 1
 
+    ids = [cid for cid, _role in support_pairs]
+    repeated = sorted({cid for cid in ids if ids.count(cid) > 1})
+    if repeated:
+        _err("invalid_support", "a claim can support a concept only once",
+             repeated_claim_ids=repeated)
+        return 1
+
     # V1 constraint: concepts cannot cite other concepts. Each support id
     # must be a CLAIM (not a concept). We check by verifying get_claim returns
     # a row.
@@ -1138,6 +1164,14 @@ def cmd_concept_add(args, store: Store) -> int:
                  f"id {cid} is not a claim (concepts cannot support concepts in v1)",
                  support_id=cid)
             return 1
+
+    # Before writing: without an LLM the command fails, and must leave nothing.
+    llm = None
+    if not args.skip_validation:
+        llm, err = _get_llm_for_agent(args)
+        if err is not None:
+            _err("missing_api_key", "ANTHROPIC_API_KEY not set")
+            return 2
 
     concept_id = store.add_concept(
         subject=store.resolve_subject(args.subject),
@@ -1152,11 +1186,7 @@ def cmd_concept_add(args, store: Store) -> int:
     reason = None
     status = "draft"
 
-    if not args.skip_validation:
-        llm, err = _get_llm_for_agent(args)
-        if err is not None:
-            _err("missing_api_key", "ANTHROPIC_API_KEY not set")
-            return 2
+    if llm is not None:
         from .concepts import validate_concept
         verdict, reason = validate_concept(store, llm, concept_id)
         row = store.get_concept(concept_id)
@@ -1191,7 +1221,9 @@ def cmd_concept_derive(args, store: Store) -> int:
 
     claim_ids = None
     if args.claims:
-        claim_ids = [int(x) for x in args.claims.split(",") if x.strip()]
+        claim_ids = _parse_claim_ids(args.claims)
+        if claim_ids is None:
+            return 1
 
     from .concepts import derive_concepts
     new_ids = derive_concepts(
@@ -1351,12 +1383,22 @@ def cmd_concept_validate(args, store: Store) -> int:
     verdict, reason = validate_concept(store, llm, args.concept_id)
     updated = store.get_concept(args.concept_id)
 
-    _ok({
+    out = {
         "concept_id": args.concept_id,
         "status": updated["status"],
         "validation_verdict": verdict,
         "validation_reason": reason,
-    })
+    }
+    review = store.open_concept_review(args.concept_id, "ungrounded")
+    if verdict == "UNGROUNDED" and review is not None:
+        out["review_id"] = review["id"]
+    if verdict == "UNGROUNDED" and updated["status"] == "attested":
+        out["note"] = ("the concept stays citable: it was attested, and only a "
+                       "reviewer can overrule that")
+    elif row["status"] == "active" and updated["status"] == "stale":
+        out["note"] = ("the concept can't be cited any more: views citing it were "
+                       "dropped and contradictions it justified are open again")
+    _ok(out)
     return 0
 
 
@@ -1515,6 +1557,10 @@ def cmd_contradiction_dispose(args, store: Store) -> int:
                     "current_status": concept["status"],
                     "required_status": "active",
                 }
+        if code == "contradiction_member_inactive":
+            details = {"next_step": (
+                "nothing to decide while a claim of the pair is inactive: the "
+                "contradiction counts as open again only if it comes back")}
         _err(code, str(e), **details)
         return 1
 
@@ -1965,73 +2011,40 @@ def cmd_compose(args, store: Store) -> int:
     claims but have no active (or attested) concept, so the agent knows
     where concept derivation would help.
     """
-    from .keywords import extract_keywords, is_searchable, match_sql
+    from .keywords import extract_keywords
     from .query import (
         _expand_evidence,
-        _filter_claims_by_context,
         _group_by_disposition,
-        _search,
+        _retrieve_claims,
         _retrieve_concepts,
+        parse_context,
     )
     from .retrieval import default_retriever
 
-    ctx: Optional[dict] = None
-    if args.context:
-        try:
-            ctx = json.loads(args.context)
-        except json.JSONDecodeError as e:
-            _err("invalid_context", f"--context is not valid JSON: {e}")
-            return 1
-        # Allow ISO date strings too, just like the API-mode `ask` command.
-        if isinstance(ctx.get("date"), str):
-            import datetime
-            try:
-                ctx["date"] = datetime.datetime.fromisoformat(
-                    ctx["date"]
-                ).timestamp()
-            except ValueError as e:
-                _err("invalid_context_date",
-                     f"context.date is not ISO parseable: {e}")
-                return 1
-
+    ctx = parse_context(args.context)
     keywords = extract_keywords(args.query)
     retriever = default_retriever(store)
-    claim_rows = _search(retriever, keywords, args.k, ctx)
-    claim_rows = _filter_claims_by_context(store, claim_rows, ctx)
+    claim_rows, _ = _retrieve_claims(store, retriever, keywords, args.k, ctx)
     # Same expansion as ask: claims conflicting with, or conditioning,
     # retrieved claims, each tagged with why it was included.
     included_because: dict[int, str] = {}
     if not args.no_expand:
         claim_rows, included_because = _expand_evidence(store, claim_rows, ctx, args.k // 2)
 
-    # Concept retrieval: active + attested both count as citeable.
-    concept_k = args.concept_k if args.concept_k is not None else max(5, args.k // 3)
-    active_concepts = _retrieve_concepts(store, keywords, limit=concept_k)
-    # _retrieve_concepts only returns active concepts; surface attested ones
+    # Concept retrieval: active + attested both count as citeable, listed
     # separately so the agent can see the two tiers.
-    attested_rows: list = []
-    if keywords:
-        like_parts = []
-        params: list = []
-        for kw in (k.lower() for k in keywords if is_searchable(k)):
-            clause, param = match_sql("LOWER(subject || ' ' || statement)", kw)
-            like_parts.append(clause)
-            params.append(param)
-        if like_parts:
-            where = " OR ".join(like_parts)
-            params.append(concept_k)
-            attested_rows = store.conn.execute(
-                f"SELECT * FROM concepts WHERE status = 'attested' AND ({where}) "
-                f"ORDER BY confidence DESC, attested_at DESC LIMIT ?",
-                params,
-            ).fetchall()
+    concept_k = args.concept_k if args.concept_k is not None else max(5, args.k // 3)
+    active_concepts = _retrieve_concepts(
+        store, keywords, limit=concept_k, statuses=("active",))
+    attested_rows = _retrieve_concepts(
+        store, keywords, limit=concept_k, statuses=("attested",))
 
     groups = _group_by_disposition(store, claim_rows)
 
     # Gaps: subjects present in retrieved claims but with no citeable concept
     retrieved_subjects = {r["subject"] for r in claim_rows}
-    concept_subjects = {c["subject"] for c in active_concepts}
-    concept_subjects.update(r["subject"] for r in attested_rows)
+    concept_subjects = {store.resolve_subject(c["subject"])
+                        for c in [*active_concepts, *attested_rows]}
     gaps = sorted(retrieved_subjects - concept_subjects)
 
     # WS-E.2: bucket retrieved claims by their predicate sense (or null).
@@ -2379,7 +2392,7 @@ def cmd_report_agent(args, store: Store) -> int:
         except (json.JSONDecodeError, TypeError):
             continue
         at = m.get("authority_type")
-        if at:
+        if isinstance(at, str) and at:
             authority_types[at] = authority_types.get(at, 0) + 1
 
     # Claim counts by subject (top 20), by status
@@ -2398,21 +2411,22 @@ def cmd_report_agent(args, store: Store) -> int:
     concepts_by_status = dict(cx.execute(
         "SELECT status, COUNT(*) FROM concepts GROUP BY status"
     ).fetchall())
+    # A concept keeps the subject it was written under when that is aliased.
+    concept_counts = Counter()
+    for r in cx.execute(
+        "SELECT subject, COUNT(*) AS n FROM concepts "
+        "WHERE status IN ('active', 'attested') GROUP BY subject"
+    ):
+        concept_counts[store.resolve_subject(r["subject"])] += r["n"]
     concepts_by_subject = [
-        {"subject": r["subject"], "count": r["n"]}
-        for r in cx.execute(
-            "SELECT subject, COUNT(*) AS n FROM concepts "
-            "WHERE status IN ('active', 'attested') GROUP BY subject "
-            "ORDER BY n DESC LIMIT 20"
-        ).fetchall()
-    ]
+        {"subject": s, "count": n} for s, n in concept_counts.most_common(20)]
 
     # Contradictions by disposition and open/resolved
     by_disposition = dict(cx.execute(
         "SELECT disposition, COUNT(*) FROM contradictions GROUP BY disposition"
     ).fetchall())
     open_count = cx.execute(
-        "SELECT COUNT(*) FROM contradictions WHERE status = 'open'"
+        f"SELECT COUNT(*) FROM contradictions WHERE {_OPEN_SQL}"
     ).fetchone()[0]
     resolved_count = cx.execute(
         "SELECT COUNT(*) FROM contradictions WHERE status = 'resolved'"
@@ -2441,12 +2455,9 @@ def cmd_report_agent(args, store: Store) -> int:
     no_concept_subjects = [
         r["subject"] for r in cx.execute(
             "SELECT subject, COUNT(*) AS n FROM claims "
-            "WHERE status = 'active' "
-            "AND subject NOT IN (SELECT subject FROM concepts "
-            "                    WHERE status IN ('active', 'attested')) "
-            "GROUP BY subject ORDER BY n DESC LIMIT 10"
-        ).fetchall()
-    ]
+            "WHERE status = 'active' GROUP BY subject ORDER BY n DESC"
+        ) if r["subject"] not in concept_counts
+    ][:10]
     scan_candidates_raw = cx.execute(
         "SELECT a.id AS a_id, b.id AS b_id, a.subject AS subject, "
         "  a.predicate AS a_pred, b.predicate AS b_pred, "
@@ -2798,7 +2809,9 @@ def register_agent_commands(subparsers, common) -> set[str]:
     p.set_defaults(func=cmd_concept_attest)
 
     p = _add("concept-validate",
-             help="re-run validation on a concept (LLM)")
+             help="re-run validation on a concept (LLM); an active one "
+                  "found UNGROUNDED goes stale and is queued for review, "
+                  "an attested one is only queued")
     p.add_argument("concept_id", type=int)
     p.set_defaults(func=cmd_concept_validate)
 

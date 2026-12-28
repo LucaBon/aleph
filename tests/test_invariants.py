@@ -27,9 +27,10 @@ from hypothesis.stateful import (
 )
 
 from citefall import authority
+from citefall.concepts import validate_concept
 from citefall.contradictions import dispose
 from citefall.db import Store
-from citefall.errors import SourceRetracted, SupersedeRefused
+from citefall.errors import ResolutionRefused, SourceRetracted, SupersedeRefused
 from citefall.query import _cache_view
 
 settings.register_profile(
@@ -42,6 +43,15 @@ settings.register_profile(
 )
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "default"))
 
+
+class _VerdictLLM:
+    def __init__(self, verdict):
+        self.verdict = verdict
+
+    def complete_json(self, system, user):
+        return {"verdict": self.verdict, "reason": "r"}
+
+
 SUBJECTS = ["battery", "batteries", "cell", "pack", "motor"]
 WORDS = ["retains", "capacity", "ninety", "percent", "after", "miles", "degrades", "slowly"]
 
@@ -52,6 +62,7 @@ class CascadeMachine(RuleBasedStateMachine):
         self._tmp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self._tmp.name) / "t.db")
         self.n_sources = 0
+        self.written_as = {}  # claim id -> the subject it was added under
 
     def teardown(self):
         self.store.close()
@@ -110,7 +121,8 @@ class CascadeMachine(RuleBasedStateMachine):
         end = data.draw(st.integers(start + 1, len(content)))
         assume(content[start:end].strip())  # add_claim refuses blank spans
         try:
-            self.store.add_claim(sid, subject, "has", content[start:end], start, end, 0.8)
+            cid = self.store.add_claim(sid, subject, "has", content[start:end], start, end, 0.8)
+            self.written_as[cid] = subject
         except SourceRetracted:
             assert self.store.is_source_retracted(sid)
 
@@ -176,6 +188,18 @@ class CascadeMachine(RuleBasedStateMachine):
         if attest:
             self.store.attest_concept(cid, attested_by="test", rationale="checked")
 
+    @precondition(lambda self: self._ids("SELECT id FROM concepts"))
+    @rule(data=st.data(), verdict=st.sampled_from(["GROUNDED", "UNGROUNDED"]))
+    def validate_concept(self, data, verdict):
+        cid = data.draw(st.sampled_from(self._ids("SELECT id FROM concepts")))
+        before = self.store.get_concept(cid)["status"]
+        validate_concept(self.store, _VerdictLLM(verdict), cid)
+        if before == "attested" and verdict == "UNGROUNDED":
+            assert self.store.get_concept(cid)["status"] == "attested"
+        if before == "active" and verdict == "UNGROUNDED":
+            assert self.store.get_concept(cid)["status"] == "stale"
+            assert self.store.open_concept_review(cid, "ungrounded") is not None
+
     @precondition(lambda self: self._ids(
         "SELECT id FROM concepts WHERE status IN ('active','attested')"))
     @rule(data=st.data(), status=st.sampled_from(["superseded", "invalidated", "stale"]))
@@ -220,6 +244,23 @@ class CascadeMachine(RuleBasedStateMachine):
             # acceptance of a bad state is what the invariant catches.
             assert "inactive" in str(e) or "not_active" in str(e), e
 
+    @precondition(lambda self: self._ids("SELECT id FROM contradictions"))
+    @rule(data=st.data())
+    def resolve_contradiction(self, data):
+        # any state, inactive members and earlier dispositions included
+        ct_id = data.draw(st.sampled_from(self._ids("SELECT id FROM contradictions")))
+        pair = self.store.conn.execute(
+            "SELECT claim_a_id, claim_b_id FROM contradictions WHERE id = ?", (ct_id,)
+        ).fetchone()
+        keep = data.draw(st.sampled_from(list(pair)))
+        active = self.store.get_claim(keep)["status"] == "active"
+        try:
+            self.store.resolve_contradiction(ct_id, keep)
+        except ResolutionRefused:
+            assert not active
+        else:
+            assert active
+
     # ---------- views ----------
 
     @precondition(lambda self: self._active_claims())
@@ -241,6 +282,14 @@ class CascadeMachine(RuleBasedStateMachine):
             return
         violations = self.store.check_invariants()
         assert violations == [], violations
+
+    @invariant()
+    def every_claim_is_where_its_subject_resolves(self):
+        # Whatever merges, overwrites and undos happened, and in what order.
+        if not hasattr(self, "store"):
+            return
+        for row in self.store.conn.execute("SELECT id, subject FROM claims"):
+            assert row["subject"] == self.store.resolve_subject(self.written_as[row["id"]])
 
 
 TestCascade = CascadeMachine.TestCase
@@ -389,30 +438,25 @@ def test_redisposing_replicate_never_compounds_confidence(store):
     assert store.check_invariants() == []
 
 
-class _GroundedLLM:
-    def complete_json(self, system, user):
-        return {"verdict": "GROUNDED", "reason": "ok"}
-
-
 def test_validate_does_not_revive_superseded_or_invalidated_concepts(store):
-    from citefall.concepts import invalidate_concept, validate_concept
+    from citefall.concepts import invalidate_concept
 
     sid = store.add_source("a.txt", "cells degrade slowly; packs degrade fast")
     a = _claim(store, sid, "cells degrade slowly")
     old = store.add_concept("battery", "old", "summary", 0.7, [(a, "premise")])
     new = store.add_concept("battery", "new", "summary", 0.7, [(a, "premise")])
     store.update_concept_status(old, "superseded", superseded_by=new)
-    validate_concept(store, _GroundedLLM(), old)
+    validate_concept(store, _VerdictLLM("GROUNDED"), old)
     row = store.get_concept(old)
     assert row["status"] == "superseded" and row["superseded_by"] == new
 
     invalidate_concept(store, new, "wrong scope")
-    validate_concept(store, _GroundedLLM(), new)
+    validate_concept(store, _VerdictLLM("GROUNDED"), new)
     row = store.get_concept(new)
     assert row["status"] == "invalidated"
 
     fresh = store.add_concept("battery", "fresh", "summary", 0.7, [(a, "premise")])
-    validate_concept(store, _GroundedLLM(), fresh)
+    validate_concept(store, _VerdictLLM("GROUNDED"), fresh)
     assert store.get_concept(fresh)["status"] == "active"
 
 

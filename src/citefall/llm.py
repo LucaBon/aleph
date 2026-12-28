@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
-from .errors import MissingDependency
+from .errors import InvalidFixtures, MissingDependency
 from .log import log
 
 
@@ -285,24 +285,28 @@ class MockLLM:
     @staticmethod
     def _load(path: Path) -> list[dict]:
         if not path.is_file():
-            raise FileNotFoundError(f"MockLLM fixtures not found: {path}")
+            raise InvalidFixtures(f"MockLLM fixtures not found: {path}")
         raw = path.read_text(encoding="utf-8")
         if path.suffix.lower() in (".yaml", ".yml"):
             try:
                 import yaml  # type: ignore
             except ImportError as e:
-                raise RuntimeError(
+                raise MissingDependency(
                     "MockLLM YAML fixtures require PyYAML "
                     "(`pip install pyyaml`); use .json instead"
                 ) from e
-            data = yaml.safe_load(raw)
+            try:
+                data = yaml.safe_load(raw)
+            except yaml.YAMLError as e:
+                raise InvalidFixtures(f"MockLLM fixtures {path} are not valid YAML: {e}") from e
         else:
-            data = json.loads(raw)
-        if not isinstance(data, list):
-            raise ValueError(
-                f"MockLLM fixtures must be a list at top level, got "
-                f"{type(data).__name__}"
-            )
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError as e:
+                raise InvalidFixtures(f"MockLLM fixtures {path} are not valid JSON: {e}") from e
+        if not isinstance(data, list) or not all(isinstance(e, dict) for e in data):
+            raise InvalidFixtures(
+                f"MockLLM fixtures {path} must be a list of objects at top level")
         return data
 
     def _match(self, system: str, user: str) -> Optional[dict]:

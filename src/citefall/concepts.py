@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .db import Store
+from .db import Store, check_confidence
 from .llm import LLM
 from .log import log
 
@@ -174,7 +174,11 @@ def derive_concepts(
         itype = item.get("inference_type", "summary")
         if itype not in ("summary", "generalization", "synthesis"):
             itype = "summary"
-        conf = float(item.get("confidence", 0.7))
+        try:
+            conf = check_confidence(float(item.get("confidence", 0.7)))
+        except (TypeError, ValueError):
+            log("concept_proposal_dropped", level="warning", reason="invalid_confidence")
+            continue
         supports = []
         seen_cids: set[int] = set()
         for s in item.get("supports", []):
@@ -218,7 +222,11 @@ def validate_concept(
     """Run the GROUNDED verdict prompt against the concept's support set.
     Returns (verdict, reason). Updates the concept row: verdict goes to
     validation_verdict; if GROUNDED and the concept is ``draft`` or
-    ``attested``, status becomes 'active'. Every other status is kept:
+    ``attested``, status becomes 'active'. An ``active`` concept found
+    UNGROUNDED goes 'stale' and is queued for review; an ``attested`` one is
+    queued but keeps its status (``Store.record_ungrounded_concept``). A
+    PARTIAL verdict or an unreadable reply is only recorded. Every other
+    status is kept:
     stale, superseded and invalidated concepts come back only through
     ``rebuild_concept``, which makes a new row."""
     concept = store.get_concept(concept_id)
@@ -227,11 +235,7 @@ def validate_concept(
 
     supports = store.get_concept_supports(concept_id)
     if not supports:
-        store.update_concept_status(
-            concept_id, concept["status"],
-            validation_verdict="UNGROUNDED",
-            validation_reason="no supporting claims",
-        )
+        store.record_ungrounded_concept(concept_id, "no supporting claims")
         return ("UNGROUNDED", "no supporting claims")
 
     spans_block = _build_spans_block_validate(store, supports)
@@ -244,8 +248,11 @@ def validate_concept(
     verdict = result.get("verdict", "UNGROUNDED") if isinstance(result, dict) else "UNGROUNDED"
     reason = result.get("reason", "") if isinstance(result, dict) else ""
 
-    if verdict not in ("GROUNDED", "PARTIAL", "UNGROUNDED"):
+    readable = isinstance(result, dict) and result.get("verdict") in (
+        "GROUNDED", "PARTIAL", "UNGROUNDED")
+    if not readable:
         verdict = "UNGROUNDED"
+        reason = reason or "unreadable validator reply"
 
     # A concept can't become citable while it rests on an inactive claim,
     # however well the spans read.
@@ -258,12 +265,16 @@ def validate_concept(
         reason = f"support claims not active: {inactive}"
 
     promotable = concept["status"] in _PROMOTABLE_STATUSES
-    new_status = "active" if verdict == "GROUNDED" and promotable else concept["status"]
-    store.update_concept_status(
-        concept_id, new_status,
-        validation_verdict=verdict,
-        validation_reason=reason,
-    )
+    if verdict == "UNGROUNDED" and readable:
+        store.record_ungrounded_concept(concept_id, reason)
+        new_status = store.get_concept(concept_id)["status"]
+    else:
+        new_status = "active" if verdict == "GROUNDED" and promotable else concept["status"]
+        store.update_concept_status(
+            concept_id, new_status,
+            validation_verdict=verdict,
+            validation_reason=reason,
+        )
 
     log("concept_validated", level="info",
         concept_id=concept_id, verdict=verdict, new_status=new_status)
@@ -325,7 +336,11 @@ def rebuild_concept(
         itype = item.get("inference_type", "summary")
         if itype not in ("summary", "generalization", "synthesis"):
             itype = "summary"
-        conf = float(item.get("confidence", 0.7))
+        try:
+            conf = check_confidence(float(item.get("confidence", 0.7)))
+        except (TypeError, ValueError):
+            log("concept_proposal_dropped", level="warning", reason="invalid_confidence")
+            continue
         sups = []
         seen_cids: set[int] = set()
         for s in item.get("supports", []):
@@ -352,7 +367,7 @@ def rebuild_concept(
 
     # create new concept
     new_id = store.add_concept(
-        subject=old["subject"],
+        subject=store.resolve_subject(old["subject"]),
         statement=best.statement,
         inference_type=best.inference_type,
         confidence=best.confidence,

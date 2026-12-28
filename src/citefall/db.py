@@ -19,8 +19,9 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional
 
 from .errors import (
-    DuplicateContent, InactiveCitation, InvalidSpan, SchemaVersionError,
-    SourceNotFound, SourceRetracted, SupersedeRefused, UncitableConcept,
+    DuplicateContent, InactiveCitation, InvalidConfidence, InvalidLocale,
+    InvalidSpan, ResolutionRefused, SchemaVersionError, SourceNotFound,
+    SourceRetracted, SupersedeRefused, UncitableConcept,
 )
 from .fidelity import _context_window_v2
 from .keywords import is_searchable, match_sql
@@ -413,6 +414,22 @@ def view_cache_key(question: str, context: Optional[dict] = None) -> str:
     agent-mode ``view-get`` / ``view-cache`` commands."""
     raw = question.strip().lower() + "||" + json.dumps(context or {}, sort_keys=True)
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def check_confidence(value: float) -> float:
+    """``value`` as stored, or :class:`InvalidConfidence` unless in 0-1."""
+    if not 0 <= value <= 1:  # NaN included
+        raise InvalidConfidence(value)
+    return value
+
+
+# An open contradiction is a live conflict only while both sides are active.
+# The row stays open, so it counts again if the inactive side comes back
+# (source-unretract, or a revived supersession).
+_OPEN_SQL = (
+    "status = 'open' AND NOT EXISTS (SELECT 1 FROM claims c "
+    "WHERE c.id IN (claim_a_id, claim_b_id) AND c.status != 'active')"
+)
 
 
 def _statuses_sql(include_retracted: bool) -> str:
@@ -922,7 +939,7 @@ class Store:
 
         ``locale`` configures subject/predicate normalization. If the store
         already has a configured locale, passing a different value raises
-        :class:`ValueError` — switching locales mid-corpus would strand
+        :class:`InvalidLocale` — switching locales mid-corpus would strand
         existing aliases (their keys are stored normalized under the old
         rules). Use ``config-set locale`` to change it deliberately.
 
@@ -967,7 +984,7 @@ class Store:
                 self.set_config("locale", self._locale)
         else:
             if existing is not None and existing != requested:
-                raise ValueError(
+                raise InvalidLocale(
                     f"store locale is {existing!r}; refusing to switch to "
                     f"{requested!r} implicitly (use config-set to change)"
                 )
@@ -1000,6 +1017,14 @@ class Store:
         ).fetchone()[0]:
             return old
         return new
+
+    def search_form(self, term: str) -> Optional[str]:
+        """The form ``term`` takes in stored subjects and predicates ("battery"
+        for "batteries"), or None if it adds nothing to a search for it."""
+        if any(c.isdigit() for c in term):  # normalizing would turn 0.5 into 05
+            return None
+        form = self.normalize_subject(term)
+        return form if form != term.lower() and is_searchable(form) else None
 
     def get_config(self, key: str) -> Optional[str]:
         """Return the stored value for ``key`` or ``None`` if unset."""
@@ -1230,6 +1255,20 @@ class Store:
             chain.append(s)
         return chain
 
+    def _log_alias_claims_tx(self, cx: sqlite3.Connection, claim_ids, subject: str) -> None:
+        """Record that these claims, written as ``subject``, sit under another
+        subject because of the aliases it resolves through, so undoing any of
+        them can move the claims back. A claim already recorded is left as is."""
+        for hop in self._alias_chain(subject):
+            event = cx.execute(
+                "SELECT id FROM alias_events WHERE alias_from = ? AND undone_at IS NULL "
+                "ORDER BY id DESC LIMIT 1", (hop,)).fetchone()
+            if event is None:  # the canonical subject, or an alias older than the log
+                continue
+            cx.executemany(
+                "INSERT OR IGNORE INTO alias_rewrites (event_id, claim_id, old_subject) "
+                "VALUES (?, ?, ?)", [(event["id"], cid, hop) for cid in claim_ids])
+
     def add_alias(self, from_subject: str, to_subject: str, *, force: bool = False) -> dict:
         """Record that from_subject -> to_subject, and rewrite existing claims.
 
@@ -1239,7 +1278,8 @@ class Store:
         resolution cycle (e.g. A->B already exists and we're trying to add
         B->A), the alias is rejected with `note: 'would-create-cycle'`. An
         existing alias with a different target is not overwritten unless
-        ``force`` is set (`note: 'alias-exists'`).
+        ``force`` is set (`note: 'alias-exists'`); the claims it had merged
+        then move to the new target.
         """
         f = self.normalize_subject(from_subject)
         t = self.normalize_subject(to_subject)
@@ -1270,6 +1310,15 @@ class Store:
             }
         with self.tx() as cx:
             now = time.time()
+            affected = [r["id"] for r in cx.execute(
+                "SELECT id FROM claims WHERE subject = ?", (f,))]
+            if previous_to is not None:
+                # Claims merged by the alias being overwritten sit under its target.
+                affected += [r["id"] for r in cx.execute(
+                    "SELECT c.id FROM alias_rewrites ar JOIN claims c ON c.id = ar.claim_id "
+                    "WHERE c.subject = ? AND ar.event_id = (SELECT MAX(id) FROM alias_events "
+                    "WHERE alias_from = ? AND undone_at IS NULL)",
+                    (self.resolve_subject(previous_to), f))]
             cx.execute(
                 "INSERT OR REPLACE INTO subject_aliases (alias_from, canonical_to, created_at) "
                 "VALUES (?, ?, ?)",
@@ -1282,22 +1331,13 @@ class Store:
                 "VALUES (?, ?, ?, ?)",
                 (f, t, previous_to, now),
             ).lastrowid
-            affected = [
-                r["id"] for r in cx.execute(
-                    "SELECT id FROM claims WHERE subject = ?", (f,)
-                ).fetchall()
-            ]
-            cx.executemany(
-                "INSERT INTO alias_rewrites (event_id, claim_id, old_subject) VALUES (?, ?, ?)",
-                [(event_id, cid, f) for cid in affected],
-            )
+            self._log_alias_claims_tx(cx, affected, f)
             # Rewrite to the end of the chain: if `t` is itself an alias,
             # writing `t` would leave claims under a non-canonical subject.
-            cur = cx.execute(
-                "UPDATE claims SET subject = ? WHERE subject = ?",
-                (self.resolve_subject(t), f),
-            )
-            rewritten = cur.rowcount
+            target = self.resolve_subject(t)
+            cx.executemany("UPDATE claims SET subject = ? WHERE id = ?",
+                           [(target, cid) for cid in affected])
+            rewritten = len(affected)
             cache_cleared = (
                 _invalidate_cache_for_claims(cx, affected, cause="alias")
                 if affected else 0
@@ -1316,9 +1356,10 @@ class Store:
     def undo_alias(self, from_subject: str) -> dict:
         """Undo the most recent live merge of ``from_subject``.
 
-        Restores the old subject on every claim the merge rewrote that still
-        carries the merged-into subject (claims edited since are reported,
-        not touched), removes the alias (or restores the target it
+        Restores the old subject on every claim the merge covers, those added
+        under the alias since included, that still carries the merged-into
+        subject (claims moved since are reported, not touched), removes the
+        alias (or restores the target it
         overwrote), invalidates views citing the restored claims and marks
         their concepts stale.
         """
@@ -1345,10 +1386,6 @@ class Store:
             ).fetchall()
             restored = [r["claim_id"] for r in rewrites if r["subject"] == current_target]
             skipped = [r["claim_id"] for r in rewrites if r["subject"] != current_target]
-            for r in rewrites:
-                if r["claim_id"] in restored:
-                    cx.execute("UPDATE claims SET subject = ? WHERE id = ?",
-                               (r["old_subject"], r["claim_id"]))
             if event["previous_to"] is not None:
                 cx.execute(
                     "UPDATE subject_aliases SET canonical_to = ? WHERE alias_from = ?",
@@ -1359,6 +1396,11 @@ class Store:
             cx.execute("UPDATE alias_events SET undone_at = ? WHERE id = ?",
                        (time.time(), event["id"]))
             self._obsolete_alias_reviews_tx(cx, f, "alias undone")
+            # With the overwritten alias back in place, the claims belong to it.
+            self._log_alias_claims_tx(cx, restored, f)
+            back_to = self.resolve_subject(f)
+            cx.executemany("UPDATE claims SET subject = ? WHERE id = ?",
+                           [(back_to, cid) for cid in restored])
             if restored:
                 _invalidate_cache_for_claims(cx, restored, cause="alias_undo")
                 self._mark_concepts_stale_for_claims_tx(cx, restored, cause="alias_undo")
@@ -1404,13 +1446,15 @@ class Store:
 
         The span must select non-blank text of the source: raises
         :class:`SourceNotFound` or :class:`InvalidSpan` otherwise. A retracted
-        source is refused with :class:`SourceRetracted`.
+        source is refused with :class:`SourceRetracted`, a ``confidence``
+        outside 0-1 with :class:`InvalidConfidence`.
 
         Cached views stay: a new claim takes no support away from them. They
         may no longer be complete, so ``ingest`` and ``claim-add``, which feed
         ``ask``, clear the cache themselves."""
         from .fidelity import check_fidelity, context_window
 
+        written_subject = self.normalize_subject(subject)
         canonical_subject = self.resolve_subject(subject)
         # Predicates get the same locale-aware rules: they are English words
         # in English corpora, Italian verbs in Italian corpora, etc.
@@ -1421,6 +1465,7 @@ class Store:
             raise SourceNotFound(source_id)
         if self.is_source_retracted(source_id):
             raise SourceRetracted(source_id)
+        check_confidence(confidence)
         content = src["content"]
         if not (0 <= span_start < span_end <= len(content)
                 and content[span_start:span_end].strip()):
@@ -1443,6 +1488,8 @@ class Store:
                  proposition, c_start, c_end),
             )
             claim_id = cur.lastrowid
+            if canonical_subject != written_subject:
+                self._log_alias_claims_tx(cx, [claim_id], written_subject)
             if issues:
                 self._enqueue_review_tx(
                     cx, "claim", claim_id, reason="fidelity",
@@ -1569,6 +1616,14 @@ class Store:
             (claim_id, reason),
         ).fetchone()
 
+    def open_concept_review(self, concept_id: int, reason: str) -> Optional[sqlite3.Row]:
+        """The open review item for ``concept_id`` with ``reason``, if any."""
+        return self.conn.execute(
+            "SELECT * FROM review_queue WHERE item_type = 'concept' AND concept_id = ? "
+            "AND reason = ? AND status = 'open'",
+            (concept_id, reason),
+        ).fetchone()
+
     def get_review(self, review_id: int) -> Optional[sqlite3.Row]:
         return self.conn.execute(
             "SELECT * FROM review_queue WHERE id = ?", (review_id,)).fetchone()
@@ -1659,9 +1714,10 @@ class Store:
         if not kws:
             return []
         # build a CASE expression that counts matches
-        matches = [match_sql("(c.subject||' '||c.predicate||' '||c.object)", k) for k in kws]
+        matches = [match_sql("(c.subject||' '||c.predicate||' '||c.object)", k,
+                             self.search_form(k)) for k in kws]
         match_exprs = " + ".join(f"(CASE WHEN {cond} THEN 1 ELSE 0 END)" for cond, _ in matches)
-        params = [param for _, param in matches]
+        params = [param for _, ps in matches for param in ps]
         sql = f"""
             SELECT c.*,
                    ({match_exprs}) AS hits,
@@ -1696,6 +1752,8 @@ class Store:
         if expand_aliases:
             from . import predicates
             keywords = predicates.expand_keywords(self, keywords, domain=domain)
+        # A plural also matches the singular that subjects are stored in.
+        keywords = [f for k in keywords for f in (k, self.search_form(k)) if f]
         # Punctuation separates words, as in the index: "dell'ente" becomes
         # the phrase "dell ente".
         cleaned = [re.sub(r"[^\w-]+", " ", k.lower()).strip() for k in keywords]
@@ -1703,7 +1761,7 @@ class Store:
         if not cleaned:
             return []
         # double-quote each term to avoid FTS5 interpreting punctuation/syntax
-        match_query = " OR ".join(f'"{k}"' for k in cleaned)
+        match_query = " OR ".join(f'"{k}"' for k in dict.fromkeys(cleaned))
         sql = f"""
             SELECT c.*,
                    SUBSTR(s.content, c.span_start + 1, c.span_end - c.span_start)
@@ -1773,9 +1831,11 @@ class Store:
             return cur.lastrowid
 
     def list_contradictions(self, only_open: bool = True) -> list[sqlite3.Row]:
+        """Contradictions, newest first. ``only_open`` leaves out those with an
+        inactive side: nothing is left to decide while it stays out."""
         sql = "SELECT * FROM contradictions"
         if only_open:
-            sql += " WHERE status = 'open'"
+            sql += f" WHERE {_OPEN_SQL}"
         sql += " ORDER BY detected_at DESC"
         return self.conn.execute(sql).fetchall()
 
@@ -1854,7 +1914,7 @@ class Store:
                 "SELECT COUNT(*) FROM claims WHERE status = 'superseded'"
             ).fetchone()[0],
             "contradictions_open": self.conn.execute(
-                "SELECT COUNT(*) FROM contradictions WHERE status = 'open'"
+                f"SELECT COUNT(*) FROM contradictions WHERE {_OPEN_SQL}"
             ).fetchone()[0],
             "cached_views": self.conn.execute("SELECT COUNT(*) FROM view_cache").fetchone()[0],
         }
@@ -1873,6 +1933,7 @@ class Store:
         """Insert a concept with its support rows in one transaction.
         Returns the new concept id. Does NOT run validation -- caller (WS-A)
         decides when to validate and transition from draft -> active."""
+        check_confidence(confidence)
         with self.tx() as cx:
             cur = cx.execute(
                 "INSERT INTO concepts "
@@ -1909,11 +1970,17 @@ class Store:
         self, *, subject: Optional[str] = None,
         status: Optional[str] = None, limit: int = 100,
     ) -> list[sqlite3.Row]:
+        """``subject`` matches through aliases: merging a subject leaves the
+        concepts written under it as they were."""
         sql = "SELECT * FROM concepts WHERE 1=1"
         params: list = []
         if subject is not None:
-            sql += " AND subject = ?"
-            params.append(subject)
+            canonical = self.resolve_subject(subject)
+            forms = {subject, canonical} | {
+                r["alias_from"] for r in self.list_aliases()
+                if self.resolve_subject(r["alias_from"]) == canonical}
+            sql += f" AND subject IN ({','.join('?' * len(forms))})"
+            params.extend(sorted(forms))
         if status is not None:
             sql += " AND status = ?"
             params.append(status)
@@ -1958,6 +2025,35 @@ class Store:
                 _reopen_contradictions_for_concepts_tx(
                     cx, [concept_id], cause=f"concept_{status}",
                 )
+
+    def record_ungrounded_concept(self, concept_id: int, reason: str) -> Optional[int]:
+        """Record that validation found a concept UNGROUNDED. A citable one is
+        queued for review (reason ``ungrounded``); the review id is returned.
+
+        An ``active`` concept, which rested on such a check, also goes
+        ``stale``: the views citing it are dropped and the contradictions it
+        justifies reopen. An ``attested`` one stays citable, since whoever
+        attested it vouched for it. Other statuses are kept, unqueued."""
+        with self.tx() as cx:
+            # Writing first takes the lock, so the status read next can't change.
+            cx.execute(
+                "UPDATE concepts SET validation_verdict = 'UNGROUNDED', "
+                "validation_reason = ?, last_validated_at = ? WHERE id = ?",
+                (reason, time.time(), concept_id))
+            row = cx.execute("SELECT status FROM concepts WHERE id = ?",
+                             (concept_id,)).fetchone()
+            if row is None or row["status"] not in ("active", "attested"):
+                return None
+            if row["status"] == "active":
+                cx.execute("UPDATE concepts SET status = 'stale' WHERE id = ?", (concept_id,))
+                _invalidate_cache_for_concepts(cx, [concept_id], cause="concept_ungrounded")
+                _reopen_contradictions_for_concepts_tx(
+                    cx, [concept_id], cause="concept_ungrounded")
+            # With the status, a decision taken while the concept was attested
+            # doesn't stand in for the review of its later demotion.
+            return self._enqueue_review_tx(
+                cx, "concept", concept_id, reason="ungrounded",
+                details={"validation_reason": reason, "concept_status": row["status"]})
 
     def _require_active_supports_tx(self, cx: sqlite3.Connection, concept_id: int) -> None:
         """Refuse to make a concept citable while any support claim is inactive."""
@@ -2022,7 +2118,7 @@ class Store:
     ) -> None:
         """Upsert a claim_conditions row. A changed link drops the views citing
         the claim: they state it without (or with the old) condition."""
-        new = (kind, 1 if explicit else 0, confidence)
+        new = (kind, 1 if explicit else 0, check_confidence(confidence))
         with self.tx() as cx:
             old = cx.execute(
                 "SELECT kind, explicit, confidence FROM claim_conditions "
@@ -2183,6 +2279,39 @@ class Store:
                      json.dumps(applies_when) if applies_when else None,
                      rationale_concept_id, time.time()),
                 )
+
+    def resolve_contradiction(self, contradiction_id: int, keep: int) -> None:
+        """Settle a contradiction in favour of ``keep``, which must be an
+        active member; the other claim stays as it is (see
+        :meth:`supersede_claim` to replace it). A different decision made
+        earlier is replaced whole, its rule and replicate bump included, or
+        its rationale concept could reopen this one. Raises
+        :class:`ResolutionRefused`."""
+        with self.tx() as cx:
+            row = cx.execute("SELECT * FROM contradictions WHERE id = ?",
+                             (contradiction_id,)).fetchone()
+            if row is None:
+                raise ResolutionRefused("contradiction_not_found",
+                                        f"no contradiction with id {contradiction_id}")
+            if keep not in (row["claim_a_id"], row["claim_b_id"]):
+                raise ResolutionRefused(
+                    "contradiction_invalid",
+                    f"claim {keep} is not part of contradiction {contradiction_id}")
+            status = self.get_claim(keep)["status"]
+            if status != "active":
+                raise ResolutionRefused("contradiction_member_inactive",
+                                        f"claim {keep} is {status}: it can't be kept")
+            if not (row["disposition"] in _KEEP_DROP_DISPOSITIONS
+                    and _contradiction_keep_id(cx, row) == keep):
+                _revert_replicate_bump_tx(cx, row)
+                cx.execute("UPDATE contradictions SET disposition = 'unresolved', "
+                           "confidence_delta_a = NULL, confidence_delta_b = NULL "
+                           "WHERE id = ?", (contradiction_id,))
+                cx.execute("DELETE FROM contradiction_rules WHERE contradiction_id = ?",
+                           (contradiction_id,))
+            cx.execute("UPDATE contradictions SET status = 'resolved', resolved_to = ? "
+                       "WHERE id = ?", (keep, contradiction_id))
+            _invalidate_cache_for_contradiction_tx(cx, contradiction_id, cause="resolve")
 
     def add_contradiction_cross_subject(
         self, a_id: int, b_id: int, *,
@@ -2577,6 +2706,7 @@ class Store:
             raise ValueError(
                 f"assigned_by must be agent|llm|human, got {assigned_by!r}"
             )
+        check_confidence(confidence)
         if not self.get_predicate_sense(sense_id):
             raise ValueError(f"sense_id {sense_id} does not exist")
         if not self.get_claim(claim_id):

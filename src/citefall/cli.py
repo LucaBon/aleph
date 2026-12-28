@@ -10,12 +10,12 @@ from pathlib import Path
 
 from .agent_cli import cmd_report_agent, register_agent_commands
 from .db import Store
-from .errors import MissingDependency, SchemaVersionError
+from .errors import CitefallError
 from .ingest import ingest_paths
 from .lint import lint as lint_cmd, resolve_by_source_date
 from .llm import LLM, MockLLM, default_model
 from .log import configure_cli_logging
-from .query import query as query_cmd
+from .query import parse_context, query as query_cmd
 
 
 # subcommands that need an LLM (API mode). Everything else is agent-mode and
@@ -103,24 +103,9 @@ def _verifier(args, llm):
 
 
 def cmd_ask(args) -> int:
+    ctx = parse_context(args.context)
     store = _store(args)
     llm = _llm(args)
-    ctx = None
-    if args.context:
-        try:
-            ctx = json.loads(args.context)
-        except json.JSONDecodeError as e:
-            print(f"error: --context is not valid JSON: {e}", file=sys.stderr)
-            return 2
-        # If date is ISO string, convert to unix seconds
-        if isinstance(ctx.get("date"), str):
-            from datetime import datetime
-            try:
-                ctx["date"] = datetime.fromisoformat(ctx["date"]).timestamp()
-            except ValueError as e:
-                print(f"error: --context.date not ISO parseable: {e}",
-                      file=sys.stderr)
-                return 2
     result = query_cmd(
         store, llm, args.question,
         retrieve_k=args.k,
@@ -135,11 +120,13 @@ def cmd_ask(args) -> int:
             "query": result.query,
             "answer": result.answer,
             "claim_ids_used": result.claim_ids_used,
+            "concept_ids_used": result.concept_ids_used,
             "claim_ids_unused": result.claim_ids_unused,
             "counter_evidence": result.counter_evidence,
             "from_cache": result.from_cache,
             "citations": [
                 {"sentence": c.sentence, "claim_ids": c.claim_ids,
+                 "concept_ids": c.concept_ids,
                  "verdict": c.verdict, "reason": c.reason}
                 for c in result.citations
             ],
@@ -217,6 +204,9 @@ def cmd_lint(args) -> int:
     llm = _llm(args)
     summary = lint_cmd(store, llm, verbose=args.verbose)
     print(json.dumps(summary, indent=2))
+    if summary["pairs_failed"]:
+        print(f"{summary['pairs_failed']} of {summary['pairs_checked']} pairs were not "
+              f"checked: the LLM call failed", file=sys.stderr)
     open_contradictions = store.list_contradictions(only_open=True)
     if open_contradictions:
         print(f"\n{len(open_contradictions)} open contradictions:")
@@ -489,7 +479,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         return _dispatch(args, args.cmd in agent_command_names)
-    except MissingDependency as e:
+    except CitefallError as e:
+        # Every error raised on purpose that the command didn't handle itself:
+        # agent commands keep their JSON envelope.
         if args.cmd in agent_command_names:
             print(json.dumps({"ok": False, "error": {"code": e.code, "message": str(e)}},
                              ensure_ascii=False))
@@ -505,23 +497,7 @@ def main(argv: list[str] | None = None) -> int:
 def _dispatch(args, is_agent_command: bool) -> int:
     # agent commands receive (args, store) while API-mode ones take just (args)
     if is_agent_command:
-        try:
-            store = _store(args)
-        except ValueError as e:
-            # e.g. unknown --locale or locale conflict — preserve the JSON
-            # envelope contract for agent-mode callers.
-            print(json.dumps({
-                "ok": False,
-                "error": {"code": "invalid_locale", "message": str(e)},
-            }, ensure_ascii=False))
-            return 1
-        except SchemaVersionError as e:
-            print(json.dumps({
-                "ok": False,
-                "error": {"code": "schema_too_new", "message": str(e)},
-            }, ensure_ascii=False))
-            return 1
-        return args.func(args, store)
+        return args.func(args, _store(args))
     return args.func(args)
 
 

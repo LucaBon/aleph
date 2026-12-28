@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from citefall.fidelity import check_fidelity, context_window
+from citefall.verifier import LayeredVerifier
 
 FIXTURE = Path(__file__).parent / "fixtures" / "fidelity_seeded.json"
 CASES = json.loads(FIXTURE.read_text(encoding="utf-8"))["cases"]
@@ -128,3 +129,35 @@ def test_added_negation_on_a_word_absent_from_the_span_falls_back_to_presence():
     # ...but with no negation anywhere it is still an added negation.
     assert [i.kind for i in check_fidelity(
         "non si applica la premeditazione", "La premeditazione è configurabile.")] == ["negation"]
+
+
+# ---------- signs and currencies ----------
+
+def _issues(claim, span):
+    return [(i.kind, i.direction) for i in check_fidelity(claim, span)]
+
+
+@pytest.mark.parametrize("claim,span,issues", [
+    ("changed by 5", "changed by -5", [("number", "sign")]),
+    ("changed by -$5", "changed by $5", [("number", "sign")]),
+    ("changed by −5", "changed by -5", []),
+    ("costs $5", "costs €5", [("unit", None)]),
+    ("costs 5 euro", "costs $5", [("unit", None)]),
+    ("costs 5 euro", "costs € 5", []),
+    ("costs $5 million", "costs 5 million dollars", []),
+    ("costs 5 pounds", "costs £5", []),
+    ("costs $5", "costs 5", []),
+    ("lasts 10 years", "lasts 5-10 years", []),
+    ("lasts 10 years", "lasts 5 -10 years", []),
+    ("scored 19", "scored COVID-19", []),
+    ("costs $7", "costs $5", [("number", None)]),
+])
+def test_fidelity_reads_signs_and_currencies(claim, span, issues):
+    assert _issues(claim, span) == issues
+
+
+def test_a_sign_alone_does_not_reject_a_sentence():
+    # "fell 5%" is what "-5%" says
+    result = LayeredVerifier().verify("Sales fell 5%.", "Sales: -5%.")
+    assert result.verdict == "UNCERTAIN" and result.issues
+    assert LayeredVerifier().verify("Costs $5.", "Costs €5.").verdict == "UNSUPPORTED"

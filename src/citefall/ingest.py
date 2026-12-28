@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from .db import Store
+from .db import Store, check_confidence
 from .llm import LLM, cost_usd
 from .log import log
 
@@ -221,7 +221,7 @@ def ingest_file(store: Store, llm: LLM, path: Path, verbose: bool = False, extra
                 pred = str(item["predicate"]).strip()
                 obj = str(item["object"]).strip()
                 span_text = str(item.get("span", "")).strip()
-                conf = float(item.get("confidence", 0.7))
+                conf = check_confidence(float(item.get("confidence", 0.7)))
                 proposition = str(item.get("proposition") or "").strip() or None
             except (KeyError, TypeError, ValueError) as e:
                 dropped += 1
@@ -229,6 +229,7 @@ def ingest_file(store: Store, llm: LLM, path: Path, verbose: bool = False, extra
                     "reason": "malformed_fields",
                     "chunk_offset": chunk_offset,
                     "error": type(e).__name__,
+                    "message": str(e),
                 })
                 log(
                     "claim_dropped",
@@ -280,9 +281,9 @@ def ingest_file(store: Store, llm: LLM, path: Path, verbose: bool = False, extra
                 )
                 continue
             start, end = located
-            # an interrupted run may have stored part of this chunk
-            atomic_claim_id = (_stored_claim(store, source_id, subj, pred, obj, start, end)
-                               if resumed else None)
+            # already stored from the overlap with the previous chunk, or by
+            # an interrupted run
+            atomic_claim_id = _stored_claim(store, source_id, subj, pred, obj, start, end)
             if atomic_claim_id is None:
                 atomic_claim_id = store.add_claim(source_id, subj, pred, obj, start, end, conf,
                                                   proposition=proposition)
@@ -293,6 +294,8 @@ def ingest_file(store: Store, llm: LLM, path: Path, verbose: bool = False, extra
             if scope_claim_ids:
                 from . import conditions as _cond_mod
                 for scope_id, scope_kind in scope_claim_ids:
+                    if scope_id == atomic_claim_id:
+                        continue
                     _cond_mod.link_condition(store, atomic_claim_id, scope_id, scope_kind, explicit=True)
         store.finish_chunk(source_id, chunk_offset)
     # any cached views are now potentially stale
