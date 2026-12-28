@@ -95,6 +95,20 @@ def test_cost_usd_prices_cache_tokens_and_unknown_models():
               cache_creation_input_tokens=1_000_000, cache_read_input_tokens=1_000_000)
     assert cost_usd("claude-sonnet-5", u) == pytest.approx(2 + 10 + 2 * 1.25 + 2 * 0.1)
     assert cost_usd("some-other-model", u) is None
+    assert cost_usd("claude-haiku-5-5", u) is None  # priced by prompt length
+
+
+@pytest.mark.parametrize("model,inp,out,cache_read", [
+    ("claude-opus-4-7", 5, 25, 0.5),
+    ("claude-opus-5-6", 4, 20, 0.2),
+    ("claude-sonnet-5-6", 2, 10, 0.1),
+    ("claude-fable-5-2", 8, 40, 0.2),
+])
+def test_cost_usd_uses_each_models_prices(model, inp, out, cache_read):
+    m = 1_000_000
+    assert cost_usd(model, Usage(1, m)) == pytest.approx(inp)
+    assert cost_usd(model, Usage(1, 0, m)) == pytest.approx(out)
+    assert cost_usd(model, Usage(1, 0, 0, 0, m)) == pytest.approx(cache_read)
 
 
 def test_llm_adapter_accumulates_response_usage(monkeypatch):
