@@ -639,12 +639,12 @@ def tier3_regression():
         )
         print("  Tier 3.1 OK: custom Retriever plugs into query() cleanly")
 
-        # --- default_retriever picks FTS when available ---
-        default = default_retriever(store)
-        assert isinstance(default, FTSRetriever), (
-            f"Tier 3.1 broken: default_retriever should be FTS, got {type(default).__name__}"
+        # --- default_retriever picks FTS when available, fused with headings ---
+        default = [type(r).__name__ for r in default_retriever(store).retrievers]
+        assert default == ["FTSRetriever", "HeadingRetriever"], (
+            f"Tier 3.1 broken: default_retriever should be FTS + headings, got {default}"
         )
-        print("  Tier 3.1 OK: default_retriever returns FTSRetriever when fts_enabled")
+        print("  Tier 3.1 OK: default_retriever fuses FTS and headings when fts_enabled")
         store.close()
 
     print("  ALL TIER 3 ASSERTIONS PASSED")

@@ -6,7 +6,8 @@ span and still write 80% for 90%, drop a "not", or swap the entity. This
 module catches the mechanical versions of those errors without an LLM.
 
 Every number, date, unit, negation and entity in the claim must appear in the
-span or in the span's context window. Negation is checked in both directions:
+span or in what it is read with (:class:`Passage`): its context window, the line
+introducing the list it is an item of, the headings above it. Negation is checked in both directions:
 a claim may not add a negation the text lacks, nor drop one the *span* states.
 
 The checker only flags. Flags go to the review queue; they never block a
@@ -71,6 +72,148 @@ def _context_window_v2(
     while hi > end and text[hi - 1].isspace():
         hi -= 1
     return lo, hi
+
+
+# ---------- where a span sits ----------
+
+# "- x", "3) x", "a. x", "(iv) x", "5-bis) x", "5.1) x"
+_LIST_ITEM = re.compile(
+    r"([ \t]*)(?:[-*+•–—]|\(?(?:\d{1,3}(?:[.-]\w{1,10})*|[a-zA-Z]|[ivxIVX]{1,5})[.)])[ \t]+")
+_MD_HEADING = re.compile(r"(#{1,6})[ \t]+\S")
+# Unlike _SENTENCE_BREAK, doesn't stop at "art. 5" or "e.g. this".
+_SENTENCE_START = re.compile(r"[.!?][\"')\]]*\s+(?=[\"'(\[]?[A-ZÀ-ÖØ-Þ])")
+_MAX_TITLE = 300
+_MAX_SENTENCE = 2000
+
+
+def _lines(text: str, end: int) -> list[tuple[int, str]]:
+    """(offset, line) for the lines starting before ``end``."""
+    out, pos = [], 0
+    for line in text.splitlines(keepends=True):
+        if pos >= end:
+            break
+        out.append((pos, line.rstrip()))
+        pos += len(line)
+    return out
+
+
+def sections(text: str) -> list[tuple[int, list[str]]]:
+    """(offset, headings above it, outermost first) for each stretch of
+    ``text`` with its own headings: the Markdown ones, and for a document that
+    opens with a title line, that line. Verbatim; the first stretch has none."""
+    out: list[tuple[int, list[str]]] = [(0, [])]
+    path: list[tuple[int, str]] = []  # (level, line)
+    fenced = False
+    lines = _lines(text, len(text))
+    first = next((i for i, (_, line) in enumerate(lines) if line), None)
+    for i, (offset, line) in enumerate(lines):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        m = None if fenced else _MD_HEADING.match(line)
+        title = line.strip()
+        if m:
+            path = [h for h in path if h[0] < len(m[1])] + [(len(m[1]), line)]
+        elif (i == first and i + 1 < len(lines) and not lines[i + 1][1]
+                and len(title) <= _MAX_TITLE and title[-1] not in ".:;,!?"
+                and not _LIST_ITEM.match(title)):
+            path = [(0, title)]
+        else:
+            continue
+        end = lines[i + 1][0] if i + 1 < len(lines) else len(text)
+        out.append((end, [h for _, h in path]))
+    return out
+
+
+def headings(text: str, pos: int) -> list[str]:
+    """The headings ``pos`` falls under, outermost first (see :func:`sections`)."""
+    return [path for start, path in sections(text) if start <= pos][-1]
+
+
+def _list_item(text: str, start: int) -> tuple[str, tuple[int, int]] | None:
+    """If ``start`` is in a list item: the text that introduces the list (""
+    if nothing ending in a colon does), and the item's offsets."""
+    lines = _lines(text, start + 1)
+    i = len(lines) - 1
+    while i >= 0 and lines[i][1] and not _LIST_ITEM.match(lines[i][1]):
+        i -= 1
+    if i < 0 or not lines[i][1]:
+        return None
+    item_start = lines[i][0]
+    item_end = item_start
+    for n, line in enumerate(text[item_start:].splitlines(keepends=True)):
+        if n and (not line.strip() or _LIST_ITEM.match(line)):
+            break
+        item_end += len(line)
+    bounds = (item_start, item_end)
+
+    indent = len(_LIST_ITEM.match(lines[i][1])[1])
+    below = indent  # indent of the nearest item below the line being read
+    while i > 0:
+        i -= 1
+        line = lines[i][1]
+        if not line:
+            continue
+        marker = _LIST_ITEM.match(line)
+        if marker and len(marker[1]) >= indent:  # a sibling, or a sibling's child
+            below = len(marker[1])
+            continue
+        # The paragraph (or parent item) this line ends.
+        top = i
+        while top > 0 and not _LIST_ITEM.match(lines[top][1]) and lines[top - 1][1]:
+            top -= 1
+        top_marker = _LIST_ITEM.match(lines[top][1])
+        if line.endswith(":") and below <= indent:
+            lead_start, lead_end = lines[top][0], lines[i][0] + len(line)
+            for m in _SENTENCE_START.finditer(text, lead_start, lead_end):
+                lead_start = m.end()
+            lead = text[lead_start:lead_end].strip()
+            outer = _list_item(text, lines[top][0]) if top_marker else None
+            return "\n".join(t for t in [outer[0] if outer else "", lead] if t), bounds
+        if not top_marker or len(top_marker[1]) < indent:
+            break
+        i, below = top, len(top_marker[1])  # the wrapped text of a sibling
+    return "", bounds
+
+
+@dataclass(frozen=True)
+class Passage:
+    """What a span has to be read with. A span is often a fragment: a list
+    item whose penalty, limit or subject is stated by the line introducing the
+    list, or a clause of a longer sentence. All of it is source text, derived
+    from the source and the span's offsets, never stored."""
+    span: str
+    headings: list[str]
+    lead_in: str    # what introduces the list the span is an item of
+    sentence: str   # the sentence or list item around the span
+    window: str     # the neighbouring sentences too (context_window)
+
+    @property
+    def statement(self) -> str:
+        """The lead-in and the sentence the span is part of, or "" when the
+        span already is that whole statement."""
+        text = "\n".join(t for t in (self.lead_in, self.sentence) if t)
+        strip = " \t\n.;:,!?"
+        return "" if text.strip(strip) == self.span.strip(strip) else text
+
+    @property
+    def context(self) -> str:
+        """Everything: headings, lead-in, neighbouring sentences."""
+        return "\n".join(t for t in (*self.headings, self.lead_in, self.window) if t)
+
+
+def passage(text: str, start: int, end: int,
+            window: tuple[int, int] | None = None) -> Passage:
+    """The :class:`Passage` of ``text[start:end]``. ``window`` is the claim's
+    stored context window, if it has one."""
+    lo, hi = window or context_window(text, start, end)
+    s_lo, s_hi = context_window(text, start, end, radius=0, max_chars=_MAX_SENTENCE)
+    lead_in, item = _list_item(text, start) or ("", None)
+    if item:  # a list without blank lines is one "sentence": keep to the item
+        s_lo, s_hi = min(start, max(s_lo, item[0])), max(end, min(s_hi, item[1]))
+    if lead_in and lead_in in text[s_lo:s_hi]:
+        lead_in = ""
+    return Passage(text[start:end], headings(text, start), lead_in,
+                   text[s_lo:s_hi].strip(), text[min(lo, s_lo):max(hi, s_hi)])
 
 
 # ---------- fidelity ----------
@@ -177,6 +320,8 @@ _STOPWORDS = {
     "della", "dei", "nel", "nella", "per", "con", "e", "o", "se", "che",
 }
 _CAPITALIZED = re.compile(r"\b[A-ZÀ-Ý][\w'’-]*")
+# "L'articolo" is "articolo" with an elided article, not a name.
+_ELISION = re.compile(r"^(?:l|un|d|(?:de|ne|a|su|da|que|co)ll?)['’](?=\w)", re.IGNORECASE)
 
 
 def _canon(digits: str, scale: int) -> str:
@@ -370,7 +515,9 @@ def check_fidelity(claim: str, span: str, context: str = "") -> list[FidelityIss
             issues.append(FidelityIssue(
                 "entity", tok, f"identifier {tok!r} not found in span or context"))
     for m in _CAPITALIZED.finditer(claim):
-        tok = re.sub(r"['’]s$", "", m[0])
+        tok = _ELISION.sub("", re.sub(r"['’]s$", "", m[0]))
+        if tok[:1].islower():
+            continue
         low = tok.lower()
         if low in _STOPWORDS or low in _MONTHS or low in seen:
             continue

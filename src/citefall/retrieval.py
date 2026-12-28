@@ -9,7 +9,9 @@ Implementations shipped here:
 - ``KeywordRetriever`` wraps ``Store.search_claims`` (substring LIKE over
   triples). The lowest-common-denominator backend; always available.
 - ``FTSRetriever`` uses SQLite FTS5 (BM25, word-tokenized, stopword-aware).
-  The default when the store advertises ``fts_enabled``.
+  Part of the default when the store advertises ``fts_enabled``.
+- ``HeadingRetriever`` finds claims by the title and headings of the source
+  text they come from. ``default_retriever`` fuses it with the lexical one.
 - ``HybridRetriever`` (Phase 3) fuses several retrievers by reciprocal
   rank fusion; ``ALEPH_RETRIEVER=hybrid`` fuses lexical with embeddings.
 - ``EmbeddingRetriever`` (P2.3) uses ``sentence-transformers`` to compute
@@ -23,7 +25,8 @@ Selecting a retriever:
 
 - Code: pass ``retriever=MyRetriever(store)`` to ``query.query()``.
 - Env: set ``ALEPH_RETRIEVER=fts`` | ``keyword`` | ``embedding`` and let
-  ``default_retriever(store)`` pick. Defaults to FTS when available.
+  ``default_retriever(store)`` pick. Defaults to FTS, when available, fused
+  with headings.
 
 Writing a new retriever
 -----------------------
@@ -44,12 +47,16 @@ the list as ordered.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import sqlite3
 import time
+from collections import Counter
 from typing import Optional, Protocol
 
 from .db import Store, _statuses_sql
+from .fidelity import sections
+from .keywords import is_searchable, split_words
 
 
 class Retriever(Protocol):
@@ -269,6 +276,67 @@ class EmbeddingRetriever:
 
 
 # ---------------------------------------------------------------------------
+# HeadingRetriever
+# ---------------------------------------------------------------------------
+
+class HeadingRetriever:
+    """Finds claims by the headings of their source they fall under.
+
+    A text often names its topic only in its title: under "Refunds", a
+    sentence says "Requests must arrive within 30 days", and nothing in the
+    claim mentions refunds. Headings are read from the source, so this works
+    for every claim already stored, whoever wrote it.
+
+    Sections rank by the search terms in their headings, rare terms counting
+    more, then by how much of the headings the terms make up ("Refunds" before
+    "Refunds, exchanges and store credit"); claims of a section by position,
+    since a section opens with what it is about.
+    """
+
+    def __init__(self, store: Store):
+        self.store = store
+
+    def search(
+        self, keywords: list[str], limit: int = 30, *,
+        include_retracted: bool = False,
+    ) -> list[sqlite3.Row]:
+        terms = {frozenset({k.lower(), *self.store.search_forms(k)})
+                 for k in keywords if is_searchable(k)}
+        if not terms:
+            return []
+        found = []  # (source id, start, end, terms matched, share of the headings)
+        total = 0
+        for source_id, content in self.store.conn.execute(
+                "SELECT id, content FROM sources ORDER BY id"):
+            parts = sections(content)
+            for i, (start, path) in enumerate(parts):
+                words = split_words(" ".join(path))
+                if not words:
+                    continue
+                total += 1
+                matched = [t for t in terms if t.intersection(words)]
+                if matched:
+                    end = parts[i + 1][0] if i + 1 < len(parts) else len(content)
+                    share = sum(w in t for w in words for t in matched) / len(words)
+                    found.append((source_id, start, end, matched, share))
+        hits = Counter(t for *_, matched, _ in found for t in matched)
+        weight = {t: math.log(1 + (total - n + 0.5) / (n + 0.5)) for t, n in hits.items()}
+        found.sort(key=lambda f: (-sum(weight[t] for t in f[3]), -f[4], f[0], f[1]))
+        out: list[sqlite3.Row] = []
+        for source_id, start, end, *_ in found:
+            if len(out) >= limit:
+                break
+            out += self.store.conn.execute(
+                "SELECT c.*, SUBSTR(s.content, c.span_start + 1, c.span_end - c.span_start) "
+                "AS span_text FROM claims c JOIN sources s ON c.source_id = s.id "
+                "WHERE c.source_id = ? AND c.span_start >= ? AND c.span_start < ? "
+                f"AND c.status IN ({_statuses_sql(include_retracted)}) "
+                "ORDER BY c.span_start, c.id LIMIT ?",
+                (source_id, start, end, limit - len(out))).fetchall()
+        return out
+
+
+# ---------------------------------------------------------------------------
 # HybridRetriever (Phase 3): reciprocal rank fusion
 # ---------------------------------------------------------------------------
 
@@ -324,8 +392,8 @@ def default_retriever(store: Store) -> Retriever:
     """Pick the best retriever available for this store.
 
     Respects the ``ALEPH_RETRIEVER`` env var (``keyword`` | ``fts`` |
-    ``embedding`` | ``hybrid``). Falls back to FTS5 when the store advertises it, then
-    to keyword. Retrievers are constructed lazily — nothing pays the
+    ``embedding`` | ``hybrid``). Otherwise words (FTS5 when the store
+    advertises it, else keyword) fused with headings (``HeadingRetriever``). Retrievers are constructed lazily — nothing pays the
     embedding-model import cost unless the caller asks for it.
     """
     pick = os.environ.get("ALEPH_RETRIEVER", "").lower() or None
@@ -337,6 +405,6 @@ def default_retriever(store: Store) -> Retriever:
         return KeywordRetriever(store)
     if pick == "fts":
         return FTSRetriever(store)
-    if getattr(store, "fts_enabled", False):
-        return FTSRetriever(store)
-    return KeywordRetriever(store)
+    lexical = FTSRetriever(store) if getattr(store, "fts_enabled", False) \
+        else KeywordRetriever(store)
+    return HybridRetriever([lexical, HeadingRetriever(store)])

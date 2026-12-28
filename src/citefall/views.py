@@ -40,7 +40,8 @@ def _evidence(store: Store, kind: str, ref_id: int) -> tuple[str, str]:
     """(span, context) a citation points at. A concept's span is the union of
     its supports' spans, as in ``ask``."""
     if kind == "claim":
-        return store.get_span_text(ref_id) or "", store.get_context_text(ref_id) or ""
+        p = store.get_passage(ref_id)
+        return (p.span, p.context) if p else ("", "")
     spans = [store.get_span_text(s["claim_id"]) or ""
              for s in store.get_concept_supports(ref_id)]
     return "\n".join(s for s in spans if s), ""

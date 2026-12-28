@@ -32,9 +32,12 @@ def is_searchable(term: str) -> bool:
     return len(term) > 2 or any(c.isdigit() for c in term)
 
 
+def split_words(text: str) -> list[str]:
+    return _WORD.findall(unicodedata.normalize("NFC", text).lower())
+
+
 def extract_keywords(query: str) -> list[str]:
-    words = _WORD.findall(unicodedata.normalize("NFC", query).lower())
-    return [w for w in words if w not in _STOP and is_searchable(w)]
+    return [w for w in split_words(query) if w not in _STOP and is_searchable(w)]
 
 
 # Letters and digits for GLOB, which has no \w: a word ends where one of these

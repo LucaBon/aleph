@@ -333,7 +333,7 @@ aleph clear-cache
 
 `--extract-conditions` runs a pre-pass that pulls scope/method/sample/limitation/assumption claims from the whole document and links every atomic claim from that source to them. `--context` on `ask` filters the retrieved claim set by `source_metadata` (jurisdiction prefix-match, date vs `effective_at`/`expires_at`, domain, `include_retracted`). Different contexts cache independently.
 
-Global flags: `--db PATH`, `--model MODEL`, `--locale en|it`, `--mock-llm FIXTURES_PATH` (or set `ALEPH_LLM_FIXTURES=path`). `ALEPH_RETRIEVER=keyword|fts|embedding` selects the retriever backend (embeddings require `pip install 'citefall[embeddings]'`).
+Global flags: `--db PATH`, `--model MODEL`, `--locale en|it`, `--mock-llm FIXTURES_PATH` (or set `ALEPH_LLM_FIXTURES=path`). `ALEPH_RETRIEVER=keyword|fts|embedding|hybrid` replaces the default retriever (FTS5 plus headings) (embeddings require `pip install 'citefall[embeddings]'`).
 
 ## But isn't this just…?
 
@@ -383,7 +383,7 @@ Four more objections (claim extraction itself hallucinates, keyword retrieval wo
 
 ## Known limitations of this MVP
 
-- **Retrieval** defaults to FTS5 (BM25) with a LIKE fallback. An `EmbeddingRetriever` is available (`pip install 'citefall[embeddings]'`) with per-claim vector caching in the `claim_embeddings` table; select it via `ALEPH_RETRIEVER=embedding` or by passing `retriever=` to `query()`. New backends only need the single-method `Retriever` protocol.
+- **Retrieval** defaults to FTS5 (BM25) with a LIKE fallback, fused with a search of the titles and headings the claims fall under. An `EmbeddingRetriever` is available (`pip install 'citefall[embeddings]'`) with per-claim vector caching in the `claim_embeddings` table; select it via `ALEPH_RETRIEVER=embedding` or by passing `retriever=` to `query()`. New backends only need the single-method `Retriever` protocol.
 - **Subject normalization** ships English (default) and Italian (`--locale it`). Additional locales slot in by implementing the `Normalizer` protocol in [`src/citefall/normalization.py`](https://github.com/LucaBon/aleph/blob/HEAD/src/citefall/normalization.py) and registering them in `NORMALIZERS`. Switching the locale of an existing store is a deliberate migration (existing aliases were normalized under the old rules).
 - **Aliases are not undoable** by a single command; to reverse an alias, re-alias manually or edit the `subject_aliases` table. This is a design choice: aliasing is a commitment.
 - **Entity resolution is lexical** by default. For cases normalization can't catch, aliases are the tool. A fuller embedding-based entity resolution sits on top of `EmbeddingRetriever`.

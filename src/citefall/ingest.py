@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from .db import Store, check_confidence
+from .fidelity import passage
 from .llm import LLM, cost_usd
 from .log import log
 
@@ -105,6 +106,48 @@ def _locate_span(chunk: str, span: str, chunk_offset: int) -> Optional[tuple[int
             recovered_end=located[1],
         )
     return located
+
+
+_ELLIPSIS = re.compile(r"\s*(?:\[\s*(?:\.{3}|…)\s*\]|\(\s*(?:\.{3}|…)\s*\)|\.{3}|…)\s*")
+
+
+def _locate_joined_quote(text: str, quote: str, lo: int, hi: int) -> Optional[tuple[int, int]]:
+    """Offsets in ``text[lo:hi]`` for a quote that joins a fragment to the text
+    it depends on, skipping what is in between: a list's introduction and one
+    of its items ("Members get: 3) a discount"), or the start and a later part
+    of one sentence ("Members get [...] a discount").
+
+    Such a quote isn't in the source as it stands, but the fragment is. The
+    fragment is taken as the span, only if every piece quoted is, verbatim and
+    in order, in the statement the span belongs to
+    (:class:`~citefall.fidelity.Passage`). That is where whoever checks the
+    claim will read the rest."""
+    pieces = [p.strip() for p in _ELLIPSIS.split(quote) if p.strip()]
+    if len(pieces) == 1:  # a list's introduction, then the item
+        head, colon, tail = quote.rpartition(":\n")
+        pieces = [head.strip() + ":", tail.strip()] if colon else pieces
+    if len(pieces) < 2 or not re.search(r"\w", pieces[-1]):
+        return None
+
+    def flat(s: str) -> str:
+        return re.sub(r"\s+", " ", s).strip()
+
+    start = text.find(pieces[-1], lo, hi)
+    while start >= 0:
+        end = start + len(pieces[-1])
+        p = passage(text, start, end)
+        whole, at = flat(f"{p.lead_in}\n{p.sentence}"), 0
+        for piece in map(flat, pieces):
+            at = whole.find(piece, at)
+            if at < 0:
+                break
+            at += len(piece)
+        else:
+            log("span_joined_quote", level="debug", span_preview=quote[:80],
+                recovered_start=start, recovered_end=end)
+            return start, end
+        start = text.find(pieces[-1], start + 1, hi)
+    return None
 
 
 def _locate_span_whitespace_tolerant(
@@ -257,7 +300,9 @@ def ingest_file(store: Store, llm: LLM, path: Path, verbose: bool = False, extra
                     predicate=pred,
                 )
                 continue
-            located = _locate_span(chunk, span_text, chunk_offset)
+            located = (_locate_span(chunk, span_text, chunk_offset)
+                       or _locate_joined_quote(text, span_text, chunk_offset,
+                                               chunk_offset + len(chunk)))
             if located is None:
                 # claim couldn't be grounded in the source — refuse to store it
                 dropped += 1
