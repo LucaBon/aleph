@@ -6,7 +6,8 @@ A pair is one JSON object per line::
      "label": "SUPPORTED" | "UNSUPPORTED", "error_type": "number",
      "labeler": "human:<who>" | "draft:<who>", "source": "path"}
 
-``context`` and ``source`` are optional; ``error_type`` names what is wrong
+``context``, ``headings`` (those the span falls under, outermost first) and
+``source`` are optional; ``error_type`` names what is wrong
 with an UNSUPPORTED sentence. A label is a human judgement only when its
 ``labeler`` does not start with ``draft:``; a report is marked
 ``labels_status: "draft"`` until every label is human.
@@ -100,12 +101,13 @@ def score(pairs: list[dict], predictions: dict[str, VerifierResult]) -> dict:
 def _predictor(name: str, llm) -> Callable[[dict], VerifierResult]:
     if name == "baseline":
         return lambda p: baseline_verdict(
-            llm, p["sentence"], p["span"], p.get("context", ""))
+            llm, p["sentence"], p["span"], p.get("context", ""), p.get("headings", ()))
     if name == "layered":
         v = LayeredVerifier(llm, entailer=default_entailer())
     else:  # deterministic
         v = LayeredVerifier(None)
-    return lambda p: v.verify(p["sentence"], p["span"], p.get("context", ""))
+    return lambda p: v.verify(
+        p["sentence"], p["span"], p.get("context", ""), p.get("headings", ()))
 
 
 def evaluate(pairs: list[dict], name: str, llm=None) -> dict:

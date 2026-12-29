@@ -36,15 +36,15 @@ def split_view(text: str) -> list[str]:
     return [s for s in out if re.search(r"[^\W_]", CITE_RE.sub("", s))]
 
 
-def _evidence(store: Store, kind: str, ref_id: int) -> tuple[str, str]:
-    """(span, context) a citation points at. A concept's span is the union of
+def _evidence(store: Store, kind: str, ref_id: int) -> tuple[str, str, list[str]]:
+    """(span, context, headings) a citation points at. A concept's span is the union of
     its supports' spans, as in ``ask``."""
     if kind == "claim":
         p = store.get_passage(ref_id)
-        return (p.span, p.context) if p else ("", "")
+        return (p.span, p.text, p.headings) if p else ("", "", [])
     spans = [store.get_span_text(s["claim_id"]) or ""
              for s in store.get_concept_supports(ref_id)]
-    return "\n".join(s for s in spans if s), ""
+    return "\n".join(s for s in spans if s), "", []
 
 
 def check_view(store: Store, text: str, entailer=None) -> list[dict]:
@@ -61,11 +61,11 @@ def check_view(store: Store, text: str, entailer=None) -> list[dict]:
             continue
         evidence = {ref: _evidence(store, *ref) for ref in refs}
         worst = None
-        for ref, (span, context) in evidence.items():
+        for ref, (span, context, headings) in evidence.items():
             # a fact from a co-cited span must not reject this citation
-            others = [s for r, (s, _) in evidence.items() if r != ref]
+            others = [s for r, (s, *_) in evidence.items() if r != ref]
             r = verifier.verify(sentence, span,
-                                "\n".join(t for t in [context, *others] if t))
+                                "\n".join(t for t in [context, *others] if t), headings)
             if worst is None or _SEVERITY[r.verdict] > _SEVERITY[worst.verdict]:
                 worst = r
         results.append({"sentence": sentence, "verdict": worst.verdict,

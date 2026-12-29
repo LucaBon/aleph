@@ -25,7 +25,7 @@ import math
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Optional, Protocol
+from typing import Optional, Protocol, Sequence
 
 from .citations import CITE_RE
 from .fidelity import check_fidelity, passage
@@ -118,6 +118,18 @@ Reply in JSON: {"verdict": "SUPPORTED" | "UNSUPPORTED" | "UNCERTAIN", "reason": 
 
 Judge only what the text says, not whether the sentence is true."""
 
+# Shared with ask's default verifier. Headings place the text; the text decides.
+HEADINGS_RULE = """The headings the text falls under may be given too.
+- A heading tells what the text below it is about: its topic, document,
+  article, version or date. The sentence may name these from a heading alone.
+- A heading is no evidence for anything else. What the source provides, such
+  as a rule, amount, limit, condition or effect, must be stated by the text,
+  even if a heading gives it.
+- Always check the headings against the text. The text is more precise: where
+  it gives another value, or is about another version, case or date than the
+  heading, follow the text. A sentence that takes the heading's side against
+  the text is not supported."""
+
 VERIFY_LAYERED_USER_TEMPLATE = """Source span:
 ---
 {span}
@@ -127,10 +139,17 @@ Context around the span:
 ---
 {context}
 ---
-{hints}
+{headings}{hints}
 Sentence: {sentence}
 
 Verdict (JSON)."""
+
+
+def headings_block(headings) -> str:
+    """The headings as a prompt section, outermost first ("" if none)."""
+    if not headings:
+        return ""
+    return "\nHeadings the span falls under:\n---\n" + "\n".join(headings) + "\n---\n"
 
 
 def _strip_citations(sentence: str) -> str:
@@ -155,7 +174,11 @@ class LayeredVerifier:
         self.entail_threshold = entail_threshold
         self.contradict_threshold = contradict_threshold
 
-    def verify(self, sentence: str, span: str, context: str = "") -> VerifierResult:
+    def verify(self, sentence: str, span: str, context: str = "",
+               headings: Sequence[str] = ()) -> VerifierResult:
+        """``context`` is the text around the span, ``headings`` those it falls
+        under: they say what the text is about and are evidence for nothing
+        else (:data:`HEADINGS_RULE`), so no layer accepts on them alone."""
         sentence = _strip_citations(sentence)
 
         # 1. deterministic. Only a restatement of the whole span counts: any
@@ -163,7 +186,11 @@ class LayeredVerifier:
         # "Suppose ...").
         if _normalize(sentence) and _normalize(sentence) == _normalize(span):
             return VerifierResult(SUPPORTED, "deterministic", "sentence restates the span")
-        issues = [i.to_dict() for i in check_fidelity(sentence, span, context)]
+        in_text = [i.to_dict() for i in check_fidelity(sentence, span, context)]
+        issues = in_text
+        if headings:
+            issues = [i.to_dict() for i in check_fidelity(
+                sentence, span, "\n".join([*headings, context]))]
         rejecting = [i for i in issues if _rejects(i)]
         if rejecting:
             return VerifierResult(
@@ -186,14 +213,18 @@ class LayeredVerifier:
         if self.llm is None:
             return VerifierResult(UNCERTAIN, "none", "no layer could decide", issues)
         hints = ""
+        only_in_heading = [i["value"] for i in in_text if i not in issues]
+        if only_in_heading:
+            hints = "\nOnly a heading states: " + "; ".join(only_in_heading) + "\n"
         if issues:
-            hints = ("\nA lexical check noted (possibly harmless, e.g. a sentence "
+            hints += ("\nA lexical check noted (possibly harmless, e.g. a sentence "
                      "opener): " + "; ".join(i["message"] for i in issues) + "\n")
         try:
             result = self.llm.complete_json(
-                VERIFY_LAYERED_SYSTEM,
+                VERIFY_LAYERED_SYSTEM + ("\n\n" + HEADINGS_RULE if headings else ""),
                 VERIFY_LAYERED_USER_TEMPLATE.format(
-                    span=span, context=context or span, hints=hints, sentence=sentence),
+                    span=span, context=context or span, hints=hints,
+                    headings=headings_block(headings), sentence=sentence),
                 max_tokens=256,
             )
         except Exception as e:
@@ -210,7 +241,8 @@ class LayeredVerifier:
         return VerifierResult(verdict, "llm", reason, issues)
 
 
-def baseline_verdict(llm, sentence: str, span: str, context: str = "") -> VerifierResult:
+def baseline_verdict(llm, sentence: str, span: str, context: str = "",
+                     headings: Sequence[str] = ()) -> VerifierResult:
     """The verifier ``ask`` uses by default, on the three-way scale. As in
     ``ask``, a span that is a fragment is read with the statement around it,
     here as far as ``context`` shows it:
@@ -219,7 +251,9 @@ def baseline_verdict(llm, sentence: str, span: str, context: str = "") -> Verifi
     from .query import _verify_span
 
     at = context.find(span)
-    statement = passage(context, at, at + len(span)).statement if span and at >= 0 else ""
-    verdict, reason = _verify_span(llm, span, sentence, statement=statement)
+    p = passage(context, at, at + len(span)) if span and at >= 0 else None
+    verdict, reason = _verify_span(
+        llm, span, sentence, statement=p.statement if p else "", headings=headings,
+        around="" if p and p.lead_in else context)
     mapped = {"GROUNDED": SUPPORTED, "ERROR": UNCERTAIN}.get(verdict, UNSUPPORTED)
     return VerifierResult(mapped, "llm", reason)

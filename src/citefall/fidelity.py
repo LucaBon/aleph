@@ -197,9 +197,20 @@ class Passage:
         return "" if text.strip(strip) == self.span.strip(strip) else text
 
     @property
+    def text(self) -> str:
+        """The lead-in and the neighbouring sentences, without the headings."""
+        return "\n".join(t for t in (self.lead_in, self.window) if t)
+
+    @property
+    def around(self) -> str:
+        """The neighbouring sentences, to check the headings against. Not for a
+        list item: its neighbours are the other items, about other cases."""
+        return "" if self.lead_in else self.window
+
+    @property
     def context(self) -> str:
         """Everything: headings, lead-in, neighbouring sentences."""
-        return "\n".join(t for t in (*self.headings, self.lead_in, self.window) if t)
+        return "\n".join(t for t in (*self.headings, self.text) if t)
 
 
 def passage(text: str, start: int, end: int,

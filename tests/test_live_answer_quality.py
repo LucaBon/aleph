@@ -12,7 +12,8 @@ from citefall.fidelity import headings, passage
 from citefall.ingest import _locate_joined_quote, ingest_file
 from citefall.query import _parse_citations, _split_answer, query
 from citefall.retrieval import FTSRetriever, HeadingRetriever, KeywordRetriever, default_retriever
-from citefall.verifier import LayeredVerifier, baseline_verdict
+from citefall.verifier import HEADINGS_RULE, LayeredVerifier, baseline_verdict
+from citefall.verifier_eval import evaluate
 
 Q = importlib.import_module("citefall.query")  # the package exports the function
 
@@ -284,10 +285,11 @@ def test_split_answer(answer, expected):
 
 # ---------- the default verifier ----------
 
-def test_whole_statement_cited_alone_is_checked_as_before(store, policy):
-    llm = FakeLLM("Returns get the full price back [claim:1].")
-    query(store, llm, "refunds")
+def test_whole_statement_cited_alone_is_checked_as_before(store):
     span = "Whoever returns an item within 30 days gets the full price back."
+    add(store, store.add_source("plain.txt", span), span, span)  # no headings
+    llm = FakeLLM("Returns get the full price back [claim:1].")
+    query(store, llm, "buyer")
     assert llm.checks == [(Q.VERIFY_SYSTEM, Q.VERIFY_USER_TEMPLATE.format(
         span=span, sentence="Returns get the full price back [claim:1]."))]
 
@@ -298,7 +300,7 @@ def test_each_item_is_checked_against_its_own_claim_and_introduction(store, poli
     assert [c.claim_ids for c in result.citations] == [[2], [3]]
     for (system, user), span, other in zip(llm.checks, ("after 30 days", "by courier"),
                                            ("by courier", "after 30 days")):
-        assert system == Q.VERIFY_WITH_CONTEXT_SYSTEM
+        assert system.startswith(Q.VERIFY_WITH_CONTEXT_SYSTEM)
         assert "A fee of 15% applies if the item is returned:" in user
         assert "The fee is 15% if returned:" in user.split("Sentence:")[1]
         assert span in user and other not in user
@@ -333,6 +335,79 @@ def test_eval_baseline_reads_a_fragment_in_its_context():
     baseline_verdict(llm, "Lost items cost 40%.", "lost", context)
     baseline_verdict(llm, "Lost items cost 40%.", context, context)
     assert [s for s, _ in llm.checks] == [Q.VERIFY_WITH_CONTEXT_SYSTEM, Q.VERIFY_SYSTEM]
+
+
+# ---------- headings: they place the text, the text decides ----------
+
+LIMITS = """# Limits
+
+## v2 (90 requests)
+
+Clients of v1 were slower. Their page size was 50 items. The limit is 200 requests.
+"""
+
+
+@pytest.fixture
+def limits(store):
+    sid = store.add_source("limits.md", LIMITS)
+    return [add(store, sid, LIMITS, span) for span in (
+        "Their page size was 50 items.", "The limit is 200 requests.")]
+
+
+def test_default_verifier_reads_headings_and_the_text_to_check_them(store, limits):
+    llm = FakeLLM("In v2 the page size is 50 items [claim:1].")
+    query(store, llm, "limits")
+    [(system, user)] = llm.checks
+    assert HEADINGS_RULE in system and Q.VERIFY_AROUND_RULE in system
+    assert "# Limits\n## v2 (90 requests)" in user
+    assert "Clients of v1 were slower." in user  # what contradicts the heading
+
+
+def test_neighbouring_list_items_are_not_shown(store, policy):
+    llm = FakeLLM("By courier it is 15% [claim:3].")
+    query(store, llm, "refunds")
+    [(_, user)] = llm.checks
+    assert "Policy 12 - Refunds" in user and "after 30 days" not in user
+
+
+def test_co_cited_passages_keep_their_own_headings(store, limits, policy):
+    llm = FakeLLM("The limit is 200 and a lost item costs 40% [claim:2,6].")
+    query(store, llm, "limits refunds")
+    assert "(under the headings: Policy 12 - Refunds)" in llm.checks[0][1]
+    assert "(under the headings: # Limits > ## v2 (90 requests))" in llm.checks[1][1]
+
+
+def test_layered_verifier_tells_headings_from_text():
+    llm = FakeLLM()
+    LayeredVerifier(llm).verify("In v2 the limit is 90 requests.", "The limit is per key.",
+                                "The limit is per key.", ["## v2 (90 requests)"])
+    [(system, user)] = llm.checks
+    assert HEADINGS_RULE in system
+    assert "Headings the span falls under:" in user
+    assert "Only a heading states:" in user and "90" in user.split("Only a heading")[1]
+    # without an LLM, what only a heading states is never accepted
+    assert LayeredVerifier(None).verify(
+        "The limit is 90 requests.", "The limit is per key.", "",
+        ["## v2 (90 requests)"]).verdict == "UNCERTAIN"
+
+
+def test_entailment_does_not_read_headings():
+    class Entailer:
+        def predict(self, premise, hypothesis):
+            self.premise = premise
+            return {}
+    e = Entailer()
+    LayeredVerifier(None, e).verify("In v2 it is per key.", "The limit is per key.", "",
+                                    ["## v2 (90 requests)"])
+    assert e.premise == "The limit is per key."
+
+
+def test_headings_pairs_are_evaluated_with_their_headings():
+    llm = FakeLLM()
+    evaluate([{"id": "h", "span": "It is 200.", "sentence": "In v2 it is 200.",
+               "headings": ["## v2"], "label": "SUPPORTED", "labeler": "draft:x"}],
+             "baseline", llm)
+    assert "## v2" in llm.checks[0][1]
 
 
 # ---------- the layered verifier ----------

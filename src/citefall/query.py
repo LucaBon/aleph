@@ -23,6 +23,7 @@ from .keywords import extract_keywords as _extract_keywords, is_searchable, matc
 from .llm import LLM
 from .log import log
 from .retrieval import Retriever, default_retriever
+from .verifier import HEADINGS_RULE, headings_block
 
 # ---------------------------------------------------------------------------
 # Verdict ordering (worst wins when aggregating a multi-citation sentence).
@@ -214,6 +215,14 @@ VERIFY_WITH_CONTEXT_USER_TEMPLATE = """Source span:
 Sentence: {sentence}
 
 Verdict (JSON)."""
+
+
+# Added to VERIFY_WITH_CONTEXT_SYSTEM, with HEADINGS_RULE, when there are headings.
+VERIFY_AROUND_RULE = """
+- The text around the span, if given, is there to see what the span is about.
+  When it introduces another case than the heading ("in that case", "until
+  then"), the span is about that other case, and a sentence saying so is right.
+  A fact stated only there is not supported by this span."""
 
 
 # --- VERIFY_CONCEPT (verbatim from 90-prompts.md) ---
@@ -1296,16 +1305,18 @@ def query(
 
 def _co_cited_text(store: Store, claim_ids) -> list[str]:
     """What the other claims cited by a sentence contribute as evidence: each
-    span, inside the statement it is part of."""
+    span, inside the statement it is part of, with the headings it falls under."""
     passages = [p for c in claim_ids if (p := store.get_passage(c)) is not None]
-    return [p.statement or p.span for p in passages]
+    return [(f"(under the headings: {' > '.join(p.headings)})\n" if p.headings else "")
+            + (p.statement or p.span) for p in passages]
 
 
 def _verify_one(
     llm: LLM, store: Store, sentence: str, claim_id: int, co_cited: list[int] = (),
 ) -> tuple[str, str]:
     """Verify a sentence against one cited claim's span, read in the statement
-    it is part of and together with the other claims the sentence cites.
+    it is part of, under its headings, and together with the other claims the
+    sentence cites.
 
     Returns (verdict, reason). Verdict is one of GROUNDED | PARTIAL | UNGROUNDED
     | ERROR. ERROR means the verifier itself couldn't decide (parse/API failure),
@@ -1315,6 +1326,7 @@ def _verify_one(
     if p is None:
         return "UNGROUNDED", "cited claim not found"
     return _verify_span(llm, p.span, sentence, statement=p.statement,
+                        headings=p.headings, around=p.around,
                         co_cited=_co_cited_text(store, co_cited), claim_id=claim_id)
 
 
@@ -1329,26 +1341,34 @@ def _verify_layered(
     p = store.get_passage(claim_id)
     if p is None:
         return "UNGROUNDED", "cited claim not found"
-    context = "\n".join([p.context, *_co_cited_text(store, co_cited)])
-    r = verifier.verify(sentence, p.span, context)
+    context = "\n".join([p.text, *_co_cited_text(store, co_cited)])
+    r = verifier.verify(sentence, p.span, context, p.headings)
     return _LAYERED_TO_ASK[r.verdict], f"[{r.layer}] {r.reason}"
 
 
 def _verify_span(
     llm: LLM, span: str, sentence: str, *, statement: str = "",
+    headings: list[str] = (), around: str = "",
     co_cited: list[str] = (), claim_id: Optional[int] = None,
 ) -> tuple[str, str]:
     """The LLM span check behind :func:`_verify_one`, on a raw span. Also the
-    baseline the layered verifier is measured against."""
+    baseline the layered verifier is measured against. ``around``, the text
+    around the span, is only used to check the headings against."""
     system, user = VERIFY_SYSTEM, VERIFY_USER_TEMPLATE.format(span=span, sentence=sentence)
     evidence = ""
     if statement:
         evidence += f"\nThe statement the span is part of:\n---\n{statement}\n---\n"
+    if headings:
+        evidence += headings_block(headings)
+        if around.strip() not in ("", span.strip(), statement.strip()):
+            evidence += f"\nThe text around the span:\n---\n{around}\n---\n"
     if co_cited:
         evidence += ("\nOther passages the sentence cites:\n---\n"
                      + "\n---\n".join(co_cited) + "\n---\n")
     if evidence:
         system = VERIFY_WITH_CONTEXT_SYSTEM
+        if headings:
+            system += "\n\n" + HEADINGS_RULE + VERIFY_AROUND_RULE
         user = VERIFY_WITH_CONTEXT_USER_TEMPLATE.format(
             span=span, evidence=evidence, sentence=sentence)
     try:
