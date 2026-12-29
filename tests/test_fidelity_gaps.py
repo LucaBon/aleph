@@ -6,6 +6,7 @@ import pytest
 
 from citefall.db import Store
 from citefall.fidelity import check_fidelity, passage
+from citefall.numwords import number_words
 from citefall.verifier import LayeredVerifier
 
 
@@ -112,3 +113,87 @@ def test_a_dropped_negation_never_rejects_a_sentence():
     r = LayeredVerifier().verify("I soci hanno diritto al rimborso.",
                                  "I soci non hanno diritto al rimborso")
     assert r.verdict == "UNCERTAIN"
+
+
+# ---------- numbers written as words ----------
+
+@pytest.mark.parametrize("text,values", [
+    ("ventiquattro a trenta anni", [24, 30]),
+    ("ventuno, ventitré, trentotto, centoventi, centotto, duemila", [21, 23, 38, 120, 108, 2000]),
+    ("duemilacinquecento; tre mila; due milioni cinquecentomila; mille", [2500, 3000, 2500000, 1000]),
+    ("twenty-four to thirty", [24, 30]),
+    ("one hundred and five, two thousand five hundred, a million", [105, 2500, 1000000]),
+    ("between two hundred and three hundred", [200, 300]),
+    ("five six", [5, 6]),
+    ("cinque per cento", [5]),
+    ("weekend, tension, dueling, seicentesco, millesimato", []),
+])
+def test_number_words(text, values):
+    assert [n.value for n in number_words(text) if not n.ambiguous] == values
+
+
+def test_ordinals_and_words_that_may_not_be_numbers():
+    assert [(n.value, n.ordinal) for n in number_words("il ventitreesimo e il terzo, the twenty-first")
+            ] == [(23, True), (3, True), (21, True)]
+    for text in ("se sei socio", "una pagina e un rigo", "uno di loro", "no one, one of them",
+                 "is due to 3 errors", "no one and one"):
+        assert all(n.ambiguous for n in number_words(text)), text
+    for text in ("da uno a cinque anni", "one to five", "sei o sette", "uno o due"):
+        assert not any(n.ambiguous for n in number_words(text)), text
+
+
+@pytest.mark.parametrize("sentence,span", [
+    ("La pena va da 24 a 30 anni.", "la reclusione da ventiquattro a trenta anni"),
+    ("La pena va da ventiquattro a trenta anni.", "la reclusione da 24 a 30 anni"),
+    ("La pena è di almeno 21 anni.", "non inferiore ad anni ventuno"),
+    ("La pena va da 1 a 6 anni.", "la reclusione da uno a sei anni"),
+    ("Dura 6 mesi.", "dura sei mesi"),
+    ("Costa 2500 euro.", "costa duemilacinquecento euro"),
+    ("Costa il 5%.", "costa il cinque per cento"),
+    ("It lasts twenty-four days.", "lasts 24 days"),
+    ("It lasts 1 year.", "lasts one year"),
+    ("It ran on eight GPUs.", "ran on 8 GPUs"),
+    ("It returns 1 item.", "returns one item"),
+    ("Vale il comma 2.", "vale il secondo comma"),
+    ("Valgono i commi 2 e 4.", "di cui al secondo e al quarto comma"),
+    ("See the 2nd paragraph.", "see the second paragraph"),
+])
+def test_a_number_is_the_same_in_words_and_in_digits(sentence, span):
+    assert [i for i in check_fidelity(sentence, span) if i.kind in ("number", "unit")] == []
+
+
+@pytest.mark.parametrize("sentence,span", [
+    ("La pena è di 24 anni.", "la pena è di ventitré anni"),
+    ("La pena è di ventitré anni.", "la pena è di 24 anni"),
+    ("La pena è di ventitré anni.", "la pena è di ventiquattro anni"),
+    ("La pena va da due a cinque anni.", "da uno a cinque anni"),
+    ("Dura 6 mesi.", "dura sette mesi"),
+    ("Dura 6 mesi.", "se sei socio, dura sette mesi"),   # "you are"
+    ("Costa 1 euro.", "una tessera costa 3 euro"),       # an article
+    ("It costs 1 dollar.", "one of them costs 3 dollars"),
+    ("It takes 2 days.", "payment is due in 3 days"),     # English "due"
+    ("It takes 2 days.", "the second try takes 3 days"),  # an ordinal, another noun
+    ("Vale il comma 3.", "vale il secondo comma"),
+    ("Vale il comma 2.", "secondo il comma 5"),            # "according to"
+    ("It lasts twenty-four days.", "lasts 42 days"),
+    ("It lasts 24 days.", "lasts twenty-four hours"),
+])
+def test_a_wrong_number_is_rejected_in_words_too(sentence, span):
+    assert LayeredVerifier().verify(sentence, span).verdict == "UNSUPPORTED"
+
+
+@pytest.mark.parametrize("sentence,span", [
+    ("The two methods work.", "Method A and method B work."),
+    ("Dopo un anno scade.", "scade annualmente"),
+    ("Le tre ipotesi:", "a) morte; b) lesioni; c) danno"),
+])
+def test_a_small_number_in_words_only_hints(sentence, span):
+    # it can be the writer's own count; a digit still rejects
+    r = LayeredVerifier().verify(sentence, span)
+    assert r.verdict == "UNCERTAIN" and [i["direction"] for i in r.issues if i["kind"] == "number"
+                                         ] == ["word"]
+
+
+def test_an_article_or_an_ordinal_in_a_sentence_is_not_a_number():
+    assert not check_fidelity("Una norma, uno dei casi, tu sei qui, one of them, secondo la legge.",
+                              "norma casi them")

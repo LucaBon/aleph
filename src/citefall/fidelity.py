@@ -13,13 +13,16 @@ or one its sentence puts on what the claim says.
 
 The checker only flags. Flags go to the review queue; they never block a
 write, because a faithful paraphrase can still trip a lexical check
-("ninety" vs "90"). The verbatim-span check stays the only hard gate.
+("a quarter" vs "25%"). Numbers written as words are read by
+:mod:`citefall.numwords`. The verbatim-span check stays the only hard gate.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 from decimal import Decimal
+
+from .numwords import NumberWord, noun_after, noun_of_list, number_words
 
 # ---------- context window ----------
 
@@ -234,7 +237,7 @@ class FidelityIssue:
     kind: str      # number | date | unit | negation | entity
     value: str
     message: str
-    direction: str | None = None  # negation: added | dropped; number: sign
+    direction: str | None = None  # negation: added | dropped; number: sign | word
 
     def to_dict(self) -> dict:
         d = {"kind": self.kind, "value": self.value, "message": self.message}
@@ -305,8 +308,13 @@ _NUMBER = re.compile(
 _SIGN_AND_CURRENCY = re.compile(
     r"(?P<sign>(?:(?<=[\s(\[=:<>~≈\"'“‘,;])|(?<![\s\S]))(?<!\d\s)[-−–])?"
     r"(?P<currency>[$€£]\s?)?(?P<inner>(?<=[$€£])[-−–])?$")
-# Tokens mixing letters and digits (v2, GPT-4, B2B) are identifiers.
-_IDENTIFIER = re.compile(r"\b(?=\w*[A-Za-z])(?=\w*\d)[\w]+(?:-\w+)*\b")
+# After a number in words, a unit of one or two letters is another word ("due mi").
+_UNIT_AFTER_WORD = re.compile(
+    r"[\s-]?(" + "|".join(re.escape(u) for u in sorted(_UNITS, key=len, reverse=True)
+                        if len(u) > 2 or u in ("%", "$", "€", "£", "km", "kg"))
+    + r")(?!\w)", re.IGNORECASE)
+# Tokens mixing letters and digits (v2, GPT-4, B2B) are identifiers; "2nd" isn't.
+_IDENTIFIER = re.compile(r"\b(?!\d+(?:st|nd|rd|th)\b)(?=\w*[A-Za-z])(?=\w*\d)[\w]+(?:-\w+)*\b")
 
 _NEGATION_WORDS = (
     r"not|never|none|neither|nor|without|cannot|"
@@ -381,8 +389,43 @@ def _strip_dates(text: str) -> tuple[str, list[tuple[str, set[tuple]]]]:
     return text, dates
 
 
-def _numbers(text: str) -> list[tuple[str, set[str], str | None]]:
-    """(as written, possible values, canonical unit or None), dates removed."""
+def _unit_after_word(text: str, n: NumberWord) -> str | None:
+    m = _UNIT_AFTER_WORD.match(text, n.end)
+    return _UNITS[m[1].lower()] if m else None
+
+
+def _is_count(n: NumberWord, unit: str | None) -> bool:
+    """A small number in words may be the writer's own count or an article
+    ("the two methods", "un anno"), where a digit would state a quantity."""
+    return not n.beside_number and (n.value == 1 or n.value <= 12 and unit is None)
+
+
+def _same_noun(a: str | None, b: str | None) -> bool:
+    return bool(a and b) and _stem(a) == _stem(b)
+
+
+def _in_words(value: str, claim: str, at: re.Match, evidence: str,
+              doubtful: list[NumberWord]) -> bool:
+    """Is a number of the claim, written in digits at ``at``, one of the
+    evidence's words that may not be numbers? Only if it goes with the same
+    noun: "2nd paragraph" or "paragraph 2" is "the second paragraph", "1 item"
+    is "one item"."""
+    for n in doubtful:
+        if str(n.value) != value:
+            continue
+        if n.ordinal:
+            nouns = noun_of_list(evidence, n.start, n.end)
+            if any(_same_noun(a, b) for a in noun_of_list(claim, at.start(1), at.end(1))
+                   for b in nouns):
+                return True
+        elif _same_noun(noun_after(claim, at.end(1)), noun_after(evidence, n.end)):
+            return True
+    return False
+
+
+def _numbers(text: str) -> list[tuple[str, set[str], str | None, re.Match]]:
+    """(as written, possible values, canonical unit or None, match) for the
+    numbers written in digits, dates removed."""
     out = []
     for m in _NUMBER.finditer(text):
         scale = _SCALES[m[2].lower()] if m[2] else 1
@@ -395,7 +438,7 @@ def _numbers(text: str) -> list[tuple[str, set[str], str | None]]:
         if before["sign"] or before["inner"]:
             written = "-" + written
             values = {v if v == "0" else "-" + v for v in values}
-        out.append((written, values, unit))
+        out.append((written, values, unit, m))
     return out
 
 
@@ -590,10 +633,24 @@ def check_fidelity(
                 "date", m[1], f"month {m[1]!r} not found in span or context"))
 
     ev_units: dict[str, set] = {}
-    for _written, values, unit in _numbers(evidence_rest):
+    for _written, values, unit, _m in _numbers(evidence_rest):
         for v in values:
             ev_units.setdefault(v, set()).add(unit)
-    for raw, values, unit in _numbers(claim_rest):
+    doubtful = []  # number words that usually aren't numbers, and ordinals
+    for n in number_words(evidence_rest):
+        unit = None if n.ordinal else _unit_after_word(evidence_rest, n)
+        if n.ordinal or n.ambiguous and unit is None:
+            doubtful.append(n)
+        else:
+            ev_units.setdefault(str(n.value), set()).add(unit)
+    stated = [(raw, values, unit, None) for raw, values, unit, m in _numbers(claim_rest)
+              if not any(_in_words(v, claim_rest, m, evidence_rest, doubtful)
+                         and v not in ev_units for v in values)]
+    for n in number_words(claim_rest):
+        unit = _unit_after_word(claim_rest, n)
+        if not n.ordinal and (unit or not n.ambiguous):
+            stated.append((n.written, {str(n.value)}, unit, "word" if _is_count(n, unit) else None))
+    for raw, values, unit, direction in stated:
         found = set().union(*(ev_units.get(v, set()) for v in values))
         if any(_opposite(v) in ev_units for v in values) and not found:
             issues.append(FidelityIssue(
@@ -601,7 +658,8 @@ def check_fidelity(
                 "sign"))
         elif not found:
             kind = "date" if _is_year(raw) else "number"
-            issues.append(FidelityIssue(kind, raw, f"{raw} not found in span or context"))
+            issues.append(FidelityIssue(
+                kind, raw, f"{raw} not found in span or context", direction))
         elif unit is not None and None not in found and not _unit_matches(unit, found):
             issues.append(FidelityIssue(
                 "unit", f"{raw} {unit}",
