@@ -13,6 +13,15 @@ from citefall.verifier_eval import labels_status, load_pairs, main, score
 PAIRS = Path(__file__).resolve().parent.parent / "benchmark" / "verifier_eval" / "pairs.jsonl"
 
 
+def test_heading_pairs_give_the_headings_of_their_span():
+    from citefall.fidelity import headings
+    root = PAIRS.parent.parent.parent
+    for name in ("pairs.jsonl", "heading_pairs.jsonl"):
+        for p in load_pairs(PAIRS.parent / name):
+            text = (root / p["source"]).read_text(encoding="utf-8")
+            assert p["headings"] == headings(text, text.index(p["span"])), p["id"]
+
+
 def _write(tmp_path, rows):
     p = tmp_path / "pairs.jsonl"
     p.write_text("\n".join(json.dumps(r) for r in rows) + "\n")

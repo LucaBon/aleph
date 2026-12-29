@@ -212,16 +212,17 @@ class LayeredVerifier:
         return VerifierResult(verdict, "llm", reason, issues)
 
 
-def baseline_verdict(llm, sentence: str, span: str, context: str = "") -> VerifierResult:
+def baseline_verdict(llm, sentence: str, span: str, context: str = "",
+                     headings: list[str] = ()) -> VerifierResult:
     """The verifier ``ask`` uses by default, on the three-way scale. As in
     ``ask``, a span that is a fragment is read with the statement around it,
-    here as far as ``context`` shows it:
+    here as far as ``context`` shows it, and under its ``headings``:
     GROUNDED -> SUPPORTED; PARTIAL / UNGROUNDED -> UNSUPPORTED; a failed
     call (ERROR) -> UNCERTAIN."""
     from .query import _verify_span
 
     at = context.find(span)
     statement = passage(context, at, at + len(span)).statement if span and at >= 0 else ""
-    verdict, reason = _verify_span(llm, span, sentence, statement=statement)
+    verdict, reason = _verify_span(llm, span, sentence, statement=statement, headings=headings)
     mapped = {"GROUNDED": SUPPORTED, "ERROR": UNCERTAIN}.get(verdict, UNSUPPORTED)
     return VerifierResult(mapped, "llm", reason)

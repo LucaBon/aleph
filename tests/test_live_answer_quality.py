@@ -284,12 +284,26 @@ def test_split_answer(answer, expected):
 
 # ---------- the default verifier ----------
 
-def test_whole_statement_cited_alone_is_checked_as_before(store, policy):
+def test_whole_statement_without_headings_cited_alone_is_checked_as_before(store):
+    span = "Whoever returns an item within 30 days gets the full price back."
+    add(store, store.add_source("p.txt", span), span, span, subject="refunds")
     llm = FakeLLM("Returns get the full price back [claim:1].")
     query(store, llm, "refunds")
-    span = "Whoever returns an item within 30 days gets the full price back."
     assert llm.checks == [(Q.VERIFY_SYSTEM, Q.VERIFY_USER_TEMPLATE.format(
         span=span, sentence="Returns get the full price back [claim:1]."))]
+
+
+def test_headings_are_shown_apart_from_the_evidence(store, policy):
+    text = "# Fees\n\n## 2020 edition\n\nIt is 10%.\n\n## 2024 edition\n\nIt is 20%."
+    sid = store.add_source("fees.md", text)
+    old, new = add(store, sid, text, "It is 10%."), add(store, sid, text, "It is 20%.")
+    llm = FakeLLM(f"It was 10% in 2020 and is 20% in 2024 [claim:{old},{new}].")
+    query(store, llm, "refunds")
+    system, user = llm.checks[0]
+    assert system == Q.VERIFY_WITH_CONTEXT_SYSTEM
+    assert "The headings the span is under:\n---\n# Fees\n## 2020 edition\n---\n" in user
+    assert "(under the headings: # Fees > ## 2024 edition)\nIt is 20%." in user
+    assert user.count("2024 edition") == 1
 
 
 def test_each_item_is_checked_against_its_own_claim_and_introduction(store, policy):
@@ -325,6 +339,13 @@ def test_rejections_still_flag_each_item(store, policy):
     result = query(store, llm, "refunds")
     assert [c.verdict for c in result.citations] == ["PARTIAL"] * 2
     assert "[PARTIAL] `[claim:2]`" in result.answer and "[PARTIAL] `[claim:3]`" in result.answer
+
+
+def test_eval_baseline_reads_the_headings():
+    llm = FakeLLM()
+    baseline_verdict(llm, "In v1 it is 5.", "It is 5.", "It is 5.", ["# API", "## v1"])
+    [(system, user)] = llm.checks
+    assert system == Q.VERIFY_WITH_CONTEXT_SYSTEM and "# API\n## v1" in user
 
 
 def test_eval_baseline_reads_a_fragment_in_its_context():
