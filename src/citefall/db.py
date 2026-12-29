@@ -1484,7 +1484,7 @@ class Store:
         where = passage(content, span_start, span_end, (c_start, c_end))
         issues = check_fidelity(
             _fidelity_text(proposition, predicate, object_),
-            where.span, where.context, where.lead_in)
+            where.span, where.context, where.lead_in, where.around)
         with self.tx() as cx:
             cur = cx.execute(
                 """
@@ -1559,7 +1559,7 @@ class Store:
         where = self.get_passage(claim_id)
         return check_fidelity(
             _fidelity_text(row["proposition"], row["predicate"], row["object"]),
-            where.span, where.context, where.lead_in)
+            where.span, where.context, where.lead_in, where.around)
 
     # ---------- review queue ----------
 

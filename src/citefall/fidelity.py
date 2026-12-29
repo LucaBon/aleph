@@ -8,7 +8,8 @@ module catches the mechanical versions of those errors without an LLM.
 Every number, date, unit, negation and entity in the claim must appear in the
 span or in what it is read with (:class:`Passage`): its context window, the line
 introducing the list it is an item of, the headings above it. Negation is checked in both directions:
-a claim may not add a negation the text lacks, nor drop one the *span* states.
+a claim may not add a negation the text lacks, nor drop one the *span* states
+or one its sentence puts on what the claim says.
 
 The checker only flags. Flags go to the review queue; they never block a
 write, because a faithful paraphrase can still trip a lexical check
@@ -187,6 +188,13 @@ class Passage:
     sentence: str   # the sentence or list item around the span
     window: str     # the neighbouring sentences too (context_window)
     sentence_start: int  # offset of ``sentence``
+    span_start: int = 0  # offset of ``span``
+
+    @property
+    def around(self) -> tuple[str, str]:
+        """``sentence`` before and after the span."""
+        at = self.span_start - self.sentence_start
+        return self.sentence[:at], self.sentence[at + len(self.span):]
 
     @property
     def statement(self) -> str:
@@ -216,7 +224,7 @@ def passage(text: str, start: int, end: int,
     while s_lo < start and text[s_lo].isspace():
         s_lo += 1
     return Passage(text[start:end], headings(text, start), lead_in,
-                   text[s_lo:s_hi].strip(), text[min(lo, s_lo):max(hi, s_hi)], s_lo)
+                   text[s_lo:s_hi].strip(), text[min(lo, s_lo):max(hi, s_hi)], s_lo, start)
 
 
 # ---------- fidelity ----------
@@ -446,19 +454,122 @@ def _negation_near(text: str, head: str, window: int = 3) -> bool:
     return False
 
 
+# ---------- a negation the quote leaves out ----------
+
+# Words that can stand between a negation and the word it denies ("do not
+# *have the right*", "non possono *avere alcun diritto*").
+_LIGHT_WORDS = _AUXILIARIES | _STOPWORDS | {
+    "any", "all", "some", "such", "their", "his", "her", "our", "your", "from", "with",
+    "there", "having", "ever", "yet", "even", "always",
+    "ai", "al", "allo", "alla", "alle", "agli", "dello", "delle", "degli", "nei", "nello",
+    "nelle", "negli", "dal", "dalla", "dai", "dalle", "sul", "sulla", "sui", "sulle", "su",
+    "alcun", "alcuno", "alcuna", "ho", "hai", "abbiamo", "avete", "abbia", "abbiano",
+    "avere", "aver", "avuto", "aveva", "avevano", "avrà", "avranno", "avrebbe", "essere", "sia",
+    "siano", "sarà", "saranno", "stato", "stata", "stati", "state", "può", "possono",
+    "possa", "possano", "potrà", "potranno", "deve", "devono", "debba", "debbano", "dovrà",
+    "più", "ancora", "sempre", "anche", "ci", "vi", "ne", "gli", "loro",
+}
+# A negation with one of these denies nothing by itself: "not only members",
+# "non più di 50", "non-members", "whether or not", "no. 5".
+_NOT_A_DENIAL = re.compile(
+    r"-|\s+(?:only|just|merely|solely|solo|soltanto|solamente|unicamente"
+    r"|più\s+(?:di|del\w*|che))\b", re.IGNORECASE)
+_WHETHER_OR = re.compile(r"\bwhether\s+or\s+$", re.IGNORECASE)
+_NOT_TRUE_THAT = re.compile(
+    r"\s*(?:(?:is|was|è|sia|era)\s+)?(?:true|the\s+case|vero)\s+(?:that|che)\b", re.IGNORECASE)
+# "Not paid until 30 days have passed", "non spetta se non ai soci": what
+# follows holds, although the main verb is negated.
+_EXCEPTION = re.compile(
+    r"\b(?:unless|until|till|before|except|but|other\s+than|se\s+non|finché|fino\s+a\w*|prima"
+    r"|salvo|tranne|eccetto|fuorché|ma|bensì)\b", re.IGNORECASE)
+# These deny their noun, so only what is said of it in the same clause.
+_NEGATIVE_DETERMINER = re.compile(r"no|none|neither|nessun[oa]?", re.IGNORECASE)
+_OTHER_CLAUSE = re.compile(r",|\b(?:which|who|that|and|che|cui|e|ed)\b", re.IGNORECASE)
+_WORD_OR_BREAK = re.compile(r"[\w'’]+|[,;:.!?|]")
+
+
+def _denied_word(text: str, pos: int) -> re.Match | None:
+    """The word a negation ending at ``pos`` applies to: the next one with a
+    meaning of its own, in the same clause."""
+    if m := _NOT_TRUE_THAT.match(text, pos):
+        pos = m.end()
+    for _ in range(8):
+        m = _WORD_OR_BREAK.search(text, pos)
+        if m is None or m[0] in ";:.!?|":
+            return None
+        pos = m.end()
+        if m[0] == ",":  # "not, in any case, entitled"
+            pos = text.find(",", pos) + 1
+            if not pos:
+                return None
+            continue
+        word = _ELISION.sub("", m[0].lower())
+        adverb = word.endswith(("ly", "mente")) and word != "diversamente"
+        if not (word in _LIGHT_WORDS or adverb or _is_negation(word)):
+            return m
+    return None
+
+
+def _negation_around(claim: str, before: str, span: str, after: str) -> str | None:
+    """A negation in the span's sentence but outside the span that denies what
+    the (affirmative) claim says, or None.
+
+    Most negations around a quote are about something else ("whoever does not
+    pay in 30 days loses the right to a refund"). One counts only if the claim
+    repeats the very word it denies ("members do *not* have the *right* to a
+    refund"), and the sentence doesn't also affirm that word. A claim that
+    puts the denied word differently is therefore missed.
+    """
+    text = before + span + after
+    lo, hi = len(before), len(before) + len(span)
+    negations = [m for m in _NEGATION.finditer(text)]
+    denied = {}  # offset of the word -> negation
+    for neg in negations:
+        word = _denied_word(text, neg.end())
+        if word:
+            denied[word.start()] = neg, word
+    for neg, word in denied.values():
+        if lo <= neg.start() < hi or _NOT_A_DENIAL.match(text, neg.end()):
+            continue
+        if _WHETHER_OR.search(text, 0, neg.start()):
+            continue
+        if text[:neg.start()].lower().endswith("se ") and negations[0] is not neg:
+            continue  # the exception to an earlier negation: "non ... se non"
+        stem = _stem(_ELISION.sub("", word[0].lower()))
+        if not re.search(rf"(?<!\w){re.escape(stem)}" + ("" if len(stem) > 3 else r"(?!\w)"),
+                         claim.lower()):
+            continue
+        if not lo <= word.start() < hi:  # the claim's word may come from elsewhere
+            if ";" in text[word.end():lo] or ";" in text[hi:neg.start()]:
+                continue
+            if any(_ELISION.sub("", t[0].lower()).startswith(stem) and t.start() not in denied
+                   for t in _TOKEN.finditer(text)):
+                continue
+            if _EXCEPTION.search(text[word.end():lo]):
+                continue
+            if _NEGATIVE_DETERMINER.fullmatch(neg[0]) and (
+                    neg.start() >= hi or _OTHER_CLAUSE.search(text[word.end():lo])):
+                continue
+        return neg[0]
+    return None
+
+
 def _is_year(raw: str) -> bool:
     return raw.isdigit() and len(raw) == 4 and 1000 <= int(raw) <= 2099
 
 
 def check_fidelity(
     claim: str, span: str, context: str = "", lead_in: str = "",
+    around: tuple[str, str] = ("", ""),
 ) -> list[FidelityIssue]:
     """Issues where ``claim`` states something ``span`` + ``context`` do not.
 
     ``claim`` is the claim's proposition, or its triple rendered as text.
     ``lead_in`` introduces the list the span is an item of: a negation in it
     ("The following is not allowed:") negates the item, so a claim that drops
-    it is flagged as if the span itself were negated.
+    it is flagged as if the span itself were negated. ``around`` is the span's
+    sentence before and after it: a negation there counts only if it denies
+    what the claim says (:func:`_negation_around`).
     """
     issues: list[FidelityIssue] = []
     evidence = f"{span}\n{context}" if context else span
@@ -513,6 +624,10 @@ def check_fidelity(
         issues.append(FidelityIssue(
             "negation", dropped[0],
             "span is negated but the claim is not", "dropped"))
+    elif not claim_neg and (left_out := _negation_around(claim, around[0], span, around[1])):
+        issues.append(FidelityIssue(
+            "negation", left_out,
+            "the sentence around the span denies what the claim says", "dropped"))
 
     seen: set[str] = set()
     for m in _IDENTIFIER.finditer(claim):
