@@ -8,8 +8,9 @@ module catches the mechanical versions of those errors without an LLM.
 Every number, date, unit, negation and entity in the claim must appear in the
 span or in what it is read with (:class:`Passage`): its context window, the line
 introducing the list it is an item of, the headings above it. Negation is checked in both directions:
-a claim may not add a negation the text lacks, nor drop one the *span* states
-or one its sentence puts on what the claim says.
+a claim may not add a negation the text lacks, nor drop one the *span* states,
+one that denies the items of the list it belongs to, or one its sentence puts
+on what the claim says.
 
 The checker only flags. Flags go to the review queue; they never block a
 write, because a faithful paraphrase can still trip a lexical check
@@ -452,6 +453,11 @@ def _opposite(value: str) -> str:
     return value[1:] if value.startswith("-") else "-" + value
 
 
+def _first_negation(text: str) -> str | None:
+    m = _NEGATION.search(text)
+    return m[0] if m else None
+
+
 def _is_negation(token: str) -> bool:
     return bool(_NEGATION.fullmatch(token)) or bool(re.search(r"n['’]t$", token))
 
@@ -599,6 +605,125 @@ def _negation_around(claim: str, before: str, span: str, after: str) -> str | No
     return None
 
 
+# ---------- a negation in the line introducing a list ----------
+
+# Opens a side clause that a comma closes: "if not cancelled, members get:".
+_SIDE_CLAUSE = re.compile(
+    r"\b(?:if|unless|when|whenever|where|because|since|although|though|once|whether|provided"
+    r"|as\s+long\s+as|except|se|quando|qualora|poiché|perché|siccome|sebbene|benché|ancorché"
+    r"|allorché|purché|finché|affinché|laddove|ove|dove|(?:caso|casi)\s+in\s+cui|salvo|tranne"
+    r"|eccetto|a\s+meno\s+che)\b", re.IGNORECASE)
+# These also open a title, which a comma doesn't end ("Members who cannot vote,
+# by law:"), so their clause ends only where the main verb comes.
+_RELATIVE = re.compile(
+    r"\b(?:who|whom|whose|whoever|which|that|chi|chiunque|che|cui|quale|quali)\b", re.IGNORECASE)
+# Verbs of a main clause a list can complete, after a side clause without a
+# comma ("members who do not cancel *get*:").
+_MAIN_VERB = re.compile(
+    r"(?<!\bto )(?<!\band )(?<!\bor )(?<!\be )(?<!\bed )(?<!\bo )"
+    r"\b(?:is|are|was|were|has|have|had|will|would|can|could|may|might|shall|should|must"
+    r"|gets?|receives?|pays?|owes?|loses?|keeps?|needs?|includes?"
+    r"|è|sono|era|erano|ha|hanno|sarà|saranno|può|possono|deve|devono|va|vanno|viene|vengono"
+    r"|riceve|ricevono|ottiene|ottengono|perde|perdono|paga|pagano|conserva|conservano"
+    r"|mantiene|mantengono|risponde|rispondono|spetta|spettano)\b", re.IGNORECASE)
+_CLAUSE_END = re.compile(r",(?!\d)|[;:—–]")
+# "no more than 50", "non oltre 50": a limit, not a denial.
+_LIMIT = re.compile(
+    r"\s+(?:(?:more|less|fewer|later|earlier|longer|greater|higher|lower)\s+than"
+    r"|meno\s+(?:di|del\w*|che)|oltre|(?:inferior|superior)[ei])\b", re.IGNORECASE)
+# "i non residenti", "ai non soci": who they are, not what is denied.
+_NON_NOUN = re.compile(
+    r"\b(?:il|lo|la|i|gli|le|(?:a|da|de|ne|su)(?:l|i|llo|lla|lle|gli))\s+$", re.IGNORECASE)
+_NOT_BEING = re.compile(r"\s+(?:being|having|\w+ndo)\b", re.IGNORECASE)
+_NEW_CLAUSE = re.compile(r";|\b(?:but|whereas|ma|bensì)\b|,\s*(?:while|mentre)\b", re.IGNORECASE)
+# "Things that are not allowed *are:*" says what the items are.
+_COPULA = re.compile(r"is|are|was|were|includes?|è|sono|era|erano", re.IGNORECASE)
+_WITHOUT = re.compile(r"without|senza", re.IGNORECASE)
+_WITH_NO = re.compile(r"\b(?:with|at)\s+$", re.IGNORECASE)
+_THE_LIST = re.compile(r"\b(?:following|these|seguent[ei]|quest[ei])\b", re.IGNORECASE)
+_LIST_IS_SUBJECT = re.compile(r"\b(?:following|seguent[ei])\b", re.IGNORECASE)
+# Not the clause the list completes: "(if not late)", "`None`".
+_ASIDE = re.compile(r"\([^()]*\)(?!\s*:?\s*$)|`[^`]*`")
+
+
+def _nothing_but_the_list(rest: str) -> bool:
+    return all(w.lower() in _LIGHT_WORDS or _THE_LIST.fullmatch(w) for w in _TOKEN.findall(rest))
+
+
+def _reaches_list(rest: str) -> bool:
+    """Does what precedes ``rest``, the end of a lead-in, apply to the items?
+    Yes if ``rest`` names the list ("without the following documents:") or
+    leaves the phrase open ("unless the item is:")."""
+    if _CLAUSE_END.search(rest.rstrip(" :*_")):
+        return False
+    words = _TOKEN.findall(rest)
+    return bool(_THE_LIST.search(rest)) or not words or words[-1].lower() in _LIGHT_WORDS
+
+
+def _in_side_clause(text: str, neg: re.Match) -> bool:
+    """Is ``neg`` in a clause that ends before the list ``text`` introduces?"""
+    ends = [m.end() for m in _CLAUSE_END.finditer(text, 0, neg.start())]
+    start = ends[-1] if ends else 0
+    # "if they do not pay, or do not cancel, members get:"
+    while ends and re.match(r"\s*(?:or|nor|and|o|né|e|ed)\b", text[start:], re.IGNORECASE):
+        ends.pop()
+        start = ends[-1] if ends else 0
+    before = text[start:neg.start()]
+    side = _SIDE_CLAUSE.search(before) or _NOT_BEING.match(text, neg.end())
+    # "That is not allowed:" isn't a relative clause.
+    relative = [m for m in _RELATIVE.finditer(before)
+                if m[0].lower() != "that" or before[:m.start()].strip()]
+    if not (side or relative):
+        return False
+    closed = _CLAUSE_END.search(text.rstrip(" :*_"), neg.end())
+    if closed and (side or start and not before[:relative[0].start()].strip()):
+        return True  # also "members, who have not paid, get:"
+    word = _denied_word(text, neg.end())
+    verbs = list(_MAIN_VERB.finditer(text, word.end())) if word else []
+    if _NEGATIVE_DETERMINER.fullmatch(neg[0]):
+        verbs = verbs[1:]  # "if no refund *is* due, ..." is the side clause's own
+    if not verbs or _RELATIVE.search(text, word.end(), verbs[0].start()):
+        return False
+    return not (_COPULA.fullmatch(verbs[-1][0]) and _nothing_but_the_list(text[verbs[-1].end():]))
+
+
+def _negation_of_list(lead_in: str) -> str | None:
+    """A negation in ``lead_in`` that denies the items of the list it
+    introduces, whatever words a claim uses for them, or None.
+
+    It does if it belongs to the clause the list completes ("the following is
+    *not* allowed:", "a fee applies if the item is *not*:"), and doesn't if its
+    own clause ends earlier ("if it is *not* late, the member gets:"). Clauses
+    are told apart by a few function words, without parsing: when in doubt,
+    the negation counts.
+    """
+    for text in re.split(r"(?<=:)\n", lead_in):  # one per level of a nested list
+        text = _ASIDE.sub(lambda m: " " * len(m[0]), text)
+        negations = list(_NEGATION.finditer(text))
+        for neg in negations:
+            end = neg.end()
+            if _NOT_A_DENIAL.match(text, end) or _LIMIT.match(text, end):
+                continue
+            if _WHETHER_OR.search(text, 0, neg.start()):
+                continue
+            if neg[0].lower() == "non" and _NON_NOUN.search(text, 0, neg.start()):
+                continue
+            if text[:neg.start()].lower().endswith("se ") and negations[0] is not neg:
+                continue  # "non ... se non", an exception
+            if (_WITHOUT.fullmatch(neg[0]) or neg[0].lower() == "no"
+                    and _WITH_NO.search(text, 0, neg.start())) and not (
+                        _nothing_but_the_list(text[end:]) or _THE_LIST.search(text, end)):
+                continue
+            if not _LIST_IS_SUBJECT.search(text, 0, neg.start()) and (
+                    _NEW_CLAUSE.search(text, end)
+                    # the items are the exceptions
+                    or any(_reaches_list(text[m.end():]) for m in _EXCEPTION.finditer(text, end))):
+                continue
+            if not _in_side_clause(text, neg):
+                return neg[0]
+    return None
+
+
 def _is_year(raw: str) -> bool:
     return raw.isdigit() and len(raw) == 4 and 1000 <= int(raw) <= 2099
 
@@ -611,8 +736,9 @@ def check_fidelity(
 
     ``claim`` is the claim's proposition, or its triple rendered as text.
     ``lead_in`` introduces the list the span is an item of: a negation in it
-    ("The following is not allowed:") negates the item, so a claim that drops
-    it is flagged as if the span itself were negated. ``around`` is the span's
+    that denies the items (:func:`_negation_of_list`) counts as if the span
+    itself were negated, any other only if the claim repeats the word it
+    denies. ``around`` is the span's
     sentence before and after it: a negation there counts only if it denies
     what the claim says (:func:`_negation_around`).
     """
@@ -680,9 +806,10 @@ def check_fidelity(
         issues.append(FidelityIssue(
             "negation", unmatched[0] if unmatched else _NEGATION.search(claim)[0],
             "claim negates something the span and context don't", "added"))
-    elif not claim_neg and (dropped := _NEGATION.search(f"{lead_in}\n{span}")):
+    elif not claim_neg and (dropped := _negation_of_list(lead_in) or _first_negation(span)
+                            or _negation_around(claim, f"{lead_in}\n", span, "")):
         issues.append(FidelityIssue(
-            "negation", dropped[0],
+            "negation", dropped,
             "span is negated but the claim is not", "dropped"))
     elif not claim_neg and (left_out := _negation_around(claim, around[0], span, around[1])):
         issues.append(FidelityIssue(
