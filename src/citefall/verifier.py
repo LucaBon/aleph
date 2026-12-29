@@ -152,6 +152,17 @@ def headings_block(headings) -> str:
     return "\nHeadings the span falls under:\n---\n" + "\n".join(headings) + "\n---\n"
 
 
+# Another passage the sentence cites: its text, and the headings it falls under.
+CoCited = tuple[str, Sequence[str]]
+
+
+def co_cited_text(passage: CoCited) -> str:
+    """A co-cited passage as shown in a prompt. Its headings are labelled, so
+    a prompt with one also needs :data:`HEADINGS_RULE`."""
+    text, headings = passage
+    return f"(under the headings: {' > '.join(headings)})\n{text}" if headings else text
+
+
 def _strip_citations(sentence: str) -> str:
     return _CITATION.sub("", sentence).strip()
 
@@ -175,10 +186,12 @@ class LayeredVerifier:
         self.contradict_threshold = contradict_threshold
 
     def verify(self, sentence: str, span: str, context: str = "",
-               headings: Sequence[str] = ()) -> VerifierResult:
-        """``context`` is the text around the span, ``headings`` those it falls
-        under: they say what the text is about and are evidence for nothing
-        else (:data:`HEADINGS_RULE`), so no layer accepts on them alone."""
+               headings: Sequence[str] = (),
+               co_cited: Sequence[CoCited] = ()) -> VerifierResult:
+        """``context`` is the text around the span, ``co_cited`` the other
+        passages the sentence cites. ``headings``, and those of a co-cited
+        passage, say what the text is about and are evidence for nothing else
+        (:data:`HEADINGS_RULE`), so no layer accepts on them alone."""
         sentence = _strip_citations(sentence)
 
         # 1. deterministic. Only a restatement of the whole span counts: any
@@ -186,11 +199,13 @@ class LayeredVerifier:
         # "Suppose ...").
         if _normalize(sentence) and _normalize(sentence) == _normalize(span):
             return VerifierResult(SUPPORTED, "deterministic", "sentence restates the span")
-        in_text = [i.to_dict() for i in check_fidelity(sentence, span, context)]
+        evidence = "\n".join(t for t in [context, *(t for t, _ in co_cited)] if t)
+        all_headings = [*headings, *(h for _, hs in co_cited for h in hs)]
+        in_text = [i.to_dict() for i in check_fidelity(sentence, span, evidence)]
         issues = in_text
-        if headings:
+        if all_headings:
             issues = [i.to_dict() for i in check_fidelity(
-                sentence, span, "\n".join([*headings, context]))]
+                sentence, span, "\n".join([*all_headings, evidence]))]
         rejecting = [i for i in issues if _rejects(i)]
         if rejecting:
             return VerifierResult(
@@ -199,7 +214,7 @@ class LayeredVerifier:
 
         # 2. entailment
         if self.entailer is not None:
-            scores = self.entailer.predict(context or span, sentence)
+            scores = self.entailer.predict(evidence or span, sentence)
             if scores.get("entailment", 0.0) >= self.entail_threshold:
                 return VerifierResult(
                     SUPPORTED, "entailment",
@@ -221,9 +236,11 @@ class LayeredVerifier:
                      "opener): " + "; ".join(i["message"] for i in issues) + "\n")
         try:
             result = self.llm.complete_json(
-                VERIFY_LAYERED_SYSTEM + ("\n\n" + HEADINGS_RULE if headings else ""),
+                VERIFY_LAYERED_SYSTEM + ("\n\n" + HEADINGS_RULE if all_headings else ""),
                 VERIFY_LAYERED_USER_TEMPLATE.format(
-                    span=span, context=context or span, hints=hints,
+                    span=span, hints=hints,
+                    context="\n".join(
+                        t for t in [context, *map(co_cited_text, co_cited)] if t) or span,
                     headings=headings_block(headings), sentence=sentence),
                 max_tokens=256,
             )
@@ -242,7 +259,8 @@ class LayeredVerifier:
 
 
 def baseline_verdict(llm, sentence: str, span: str, context: str = "",
-                     headings: Sequence[str] = ()) -> VerifierResult:
+                     headings: Sequence[str] = (),
+                     co_cited: Sequence[CoCited] = ()) -> VerifierResult:
     """The verifier ``ask`` uses by default, on the three-way scale. As in
     ``ask``, a span that is a fragment is read with the statement around it,
     here as far as ``context`` shows it:
@@ -254,6 +272,6 @@ def baseline_verdict(llm, sentence: str, span: str, context: str = "",
     p = passage(context, at, at + len(span)) if span and at >= 0 else None
     verdict, reason = _verify_span(
         llm, span, sentence, statement=p.statement if p else "", headings=headings,
-        around="" if p and p.lead_in else context)
+        co_cited=co_cited, around="" if p and p.lead_in else context)
     mapped = {"GROUNDED": SUPPORTED, "ERROR": UNCERTAIN}.get(verdict, UNSUPPORTED)
     return VerifierResult(mapped, "llm", reason)

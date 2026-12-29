@@ -63,9 +63,8 @@ def check_view(store: Store, text: str, entailer=None) -> list[dict]:
         worst = None
         for ref, (span, context, headings) in evidence.items():
             # a fact from a co-cited span must not reject this citation
-            others = [s for r, (s, *_) in evidence.items() if r != ref]
-            r = verifier.verify(sentence, span,
-                                "\n".join(t for t in [context, *others] if t), headings)
+            others = [(s, h) for r, (s, _, h) in evidence.items() if r != ref]
+            r = verifier.verify(sentence, span, context, headings, others)
             if worst is None or _SEVERITY[r.verdict] > _SEVERITY[worst.verdict]:
                 worst = r
         results.append({"sentence": sentence, "verdict": worst.verdict,

@@ -22,6 +22,7 @@ One JSON object per line:
 | `span` | yes | The cited span, verbatim from the source |
 | `context` | no | The span's context window (`citefall.fidelity.context_window`) |
 | `headings` | no | The title and headings the span falls under, outermost first (`citefall.fidelity.headings`) |
+| `co_cited` | no | The other passages the sentence cites: `[{"span": ..., "headings": [...]}]` |
 | `sentence` | yes | The sentence that cites the span |
 | `label` | yes | `SUPPORTED` or `UNSUPPORTED` |
 | `error_type` | for `UNSUPPORTED` | What is wrong, e.g. `number`, `date`, `negation`, `entity-swap`, `scope`, `overgeneralization`, `addition`, `contradiction`, `outside-context` |
@@ -36,7 +37,7 @@ This rule makes three draft pairs (`v021`, `v035`, `v037`) `UNSUPPORTED` with `e
 
 In a pair with `headings`, a heading may name what the text is about: topic, document, article, version, date. It supports nothing else: a rule, amount or condition stated only by a heading is `UNSUPPORTED`. Where heading and text disagree, the text is right (`verifier.HEADINGS_RULE`).
 
-`headings.jsonl` holds 20 such pairs, also with draft labels: 12 `SUPPORTED`, and 8 `UNSUPPORTED` that a verifier trusting headings would accept (`heading-swap`, `heading-only-fact`, `heading-against-text`) or that change a number. `v021`, `v035` and `v037` are there with their headings, as `SUPPORTED`.
+`headings.jsonl` holds 24 such pairs, also with draft labels: 14 `SUPPORTED`, and 10 `UNSUPPORTED` that a verifier trusting headings would accept (`heading-swap`, `heading-only-fact`, `heading-against-text`) or that change a number. `v021`, `v035` and `v037` are there with their headings, as `SUPPORTED`.
 
 The baseline reads a span that is a fragment inside the sentence or list item it is part of, as `ask` does, taking it from the pair's `context`.
 

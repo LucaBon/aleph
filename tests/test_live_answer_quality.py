@@ -14,6 +14,7 @@ from citefall.query import _parse_citations, _split_answer, query
 from citefall.retrieval import FTSRetriever, HeadingRetriever, KeywordRetriever, default_retriever
 from citefall.verifier import HEADINGS_RULE, LayeredVerifier, baseline_verdict
 from citefall.verifier_eval import evaluate
+from citefall.views import check_view
 
 Q = importlib.import_module("citefall.query")  # the package exports the function
 
@@ -400,6 +401,62 @@ def test_entailment_does_not_read_headings():
     LayeredVerifier(None, e).verify("In v2 it is per key.", "The limit is per key.", "",
                                     ["## v2 (90 requests)"])
     assert e.premise == "The limit is per key."
+
+
+# "14 days" is only in the heading of the other claim the sentence cites
+RETURNS = "Support answers returns by mail within 14 days and items must be unused."
+
+
+@pytest.fixture
+def returns(store):
+    mail = add(store, store.add_source("a.txt", "Support answers returns by mail."),
+               "Support answers returns by mail.", "Support answers returns by mail.")
+    text = "# Refund policy: 14 days to return\n\nItems must be unused."
+    unused = add(store, store.add_source("b.md", text), text, "Items must be unused.")
+    return f"{RETURNS[:-1]} [claim:{mail},{unused}]."
+
+
+def test_default_verifier_gets_the_rule_for_a_co_cited_heading(store, returns):
+    llm = FakeLLM(returns)
+    query(store, llm, "buyer")
+    assert len(llm.checks) == 2
+    for system, user in llm.checks:
+        assert "14 days to return" in user and HEADINGS_RULE in system
+    assert Q.VERIFY_AROUND_RULE not in llm.checks[0][0]  # no text around to speak of
+
+
+def test_layered_verifier_keeps_co_cited_headings_apart(store, returns):
+    class Entailer:
+        premises = []
+
+        def predict(self, premise, hypothesis):
+            self.premises.append(premise)
+            return {}
+    llm = FakeLLM(returns)
+    query(store, llm, "buyer", verifier=LayeredVerifier(llm, Entailer()))
+    assert len(llm.checks) == 2
+    for system, user in llm.checks:
+        assert HEADINGS_RULE in system
+        assert "14" in user.split("Only a heading states:")[1].split("\n")[0]
+    assert all("Items must be unused." in p and "14 days" not in p
+               for p in Entailer.premises)
+    # a number that neither the texts nor the headings have is still rejected
+    wrong = returns.replace("14", "15")
+    result = query(store, FakeLLM(wrong), "buyer", use_cache=False,
+                   verifier=LayeredVerifier(None))
+    assert [c.verdict for c in result.citations] == ["UNGROUNDED"]
+
+
+def test_view_check_reads_the_headings_of_every_cited_claim(store):
+    text = ("## Policy 2022\n\nLogs are kept for 90 days.\n\n"
+            "## Policy 2024\n\nLogs are kept for 365 days.\n")
+    sid = store.add_source("logs.md", text)
+    for span in ("Logs are kept for 90 days.", "Logs are kept for 365 days."):
+        add(store, sid, text, span)
+    right = "Logs are kept for 90 days in 2022 and 365 days in 2024 [claim:1,2]."
+    assert [r["verdict"] for r in check_view(store, right)] == ["UNCERTAIN"]
+    wrong = right.replace("2024", "2025")
+    assert [r["verdict"] for r in check_view(store, wrong)] == ["UNSUPPORTED"]
 
 
 def test_headings_pairs_are_evaluated_with_their_headings():

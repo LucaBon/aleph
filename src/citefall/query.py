@@ -23,7 +23,7 @@ from .keywords import extract_keywords as _extract_keywords, is_searchable, matc
 from .llm import LLM
 from .log import log
 from .retrieval import Retriever, default_retriever
-from .verifier import HEADINGS_RULE, headings_block
+from .verifier import HEADINGS_RULE, CoCited, co_cited_text, headings_block
 
 # ---------------------------------------------------------------------------
 # Verdict ordering (worst wins when aggregating a multi-citation sentence).
@@ -1303,12 +1303,11 @@ def query(
 # Verification
 # ---------------------------------------------------------------------------
 
-def _co_cited_text(store: Store, claim_ids) -> list[str]:
+def _co_cited(store: Store, claim_ids) -> list[CoCited]:
     """What the other claims cited by a sentence contribute as evidence: each
     span, inside the statement it is part of, with the headings it falls under."""
     passages = [p for c in claim_ids if (p := store.get_passage(c)) is not None]
-    return [(f"(under the headings: {' > '.join(p.headings)})\n" if p.headings else "")
-            + (p.statement or p.span) for p in passages]
+    return [(p.statement or p.span, p.headings) for p in passages]
 
 
 def _verify_one(
@@ -1327,7 +1326,7 @@ def _verify_one(
         return "UNGROUNDED", "cited claim not found"
     return _verify_span(llm, p.span, sentence, statement=p.statement,
                         headings=p.headings, around=p.around,
-                        co_cited=_co_cited_text(store, co_cited), claim_id=claim_id)
+                        co_cited=_co_cited(store, co_cited), claim_id=claim_id)
 
 
 def _verify_layered(
@@ -1341,15 +1340,14 @@ def _verify_layered(
     p = store.get_passage(claim_id)
     if p is None:
         return "UNGROUNDED", "cited claim not found"
-    context = "\n".join([p.text, *_co_cited_text(store, co_cited)])
-    r = verifier.verify(sentence, p.span, context, p.headings)
+    r = verifier.verify(sentence, p.span, p.text, p.headings, _co_cited(store, co_cited))
     return _LAYERED_TO_ASK[r.verdict], f"[{r.layer}] {r.reason}"
 
 
 def _verify_span(
     llm: LLM, span: str, sentence: str, *, statement: str = "",
     headings: list[str] = (), around: str = "",
-    co_cited: list[str] = (), claim_id: Optional[int] = None,
+    co_cited: list[CoCited] = (), claim_id: Optional[int] = None,
 ) -> tuple[str, str]:
     """The LLM span check behind :func:`_verify_one`, on a raw span. Also the
     baseline the layered verifier is measured against. ``around``, the text
@@ -1364,11 +1362,11 @@ def _verify_span(
             evidence += f"\nThe text around the span:\n---\n{around}\n---\n"
     if co_cited:
         evidence += ("\nOther passages the sentence cites:\n---\n"
-                     + "\n---\n".join(co_cited) + "\n---\n")
+                     + "\n---\n".join(map(co_cited_text, co_cited)) + "\n---\n")
     if evidence:
         system = VERIFY_WITH_CONTEXT_SYSTEM
-        if headings:
-            system += "\n\n" + HEADINGS_RULE + VERIFY_AROUND_RULE
+        if headings or any(hs for _, hs in co_cited):
+            system += "\n\n" + HEADINGS_RULE + (VERIFY_AROUND_RULE if headings else "")
         user = VERIFY_WITH_CONTEXT_USER_TEMPLATE.format(
             span=span, evidence=evidence, sentence=sentence)
     try:
