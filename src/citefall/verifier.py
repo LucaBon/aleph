@@ -130,6 +130,22 @@ HEADINGS_RULE = """The headings the text falls under may be given too.
   heading, follow the text. A sentence that takes the heading's side against
   the text is not supported."""
 
+# Shared with ask's default verifier too.
+LIST_ITEM_RULE = """The sentence is part of a list, and what introduces the list is given with it.
+- Read the sentence as following the introduction. Whatever the introduction
+  says holds for each item (a rule, amount, penalty, condition, date, negation)
+  is then part of what the sentence says, and must be supported for this very
+  item. If it is wrong or unsupported for this item, so is the sentence, even
+  when its own words are right and the introduction is right for other items.
+- The introduction may also say what the list as a whole is about, such as
+  topics that other items deal with. That is checked separately: don't hold it
+  against a sentence that is not about it."""
+
+INTRODUCES_LIST_RULE = """The sentence introduces a list. The span and its context are the passages the
+items of the list cite. Judge the sentence against all of them together; the
+span alone need not support it. If it states nothing and only announces the
+list, it is supported."""
+
 VERIFY_LAYERED_USER_TEMPLATE = """Source span:
 ---
 {span}
@@ -163,6 +179,14 @@ def co_cited_text(passage: CoCited) -> str:
     return f"(under the headings: {' > '.join(headings)})\n{text}" if headings else text
 
 
+def with_introduction(sentence: str, introduction: str) -> str:
+    """The sentence as shown in a prompt, with what introduces the list it is
+    in. A prompt showing one also needs :data:`LIST_ITEM_RULE`."""
+    if not introduction:
+        return sentence
+    return f"{sentence}\n\nThe list it is in is introduced by:\n---\n{introduction}\n---"
+
+
 def _strip_citations(sentence: str) -> str:
     return _CITATION.sub("", sentence).strip()
 
@@ -187,26 +211,37 @@ class LayeredVerifier:
 
     def verify(self, sentence: str, span: str, context: str = "",
                headings: Sequence[str] = (),
-               co_cited: Sequence[CoCited] = ()) -> VerifierResult:
+               co_cited: Sequence[CoCited] = (), *, introduction: str = "",
+               introduces_list: bool = False) -> VerifierResult:
         """``context`` is the text around the span, ``co_cited`` the other
         passages the sentence cites. ``headings``, and those of a co-cited
         passage, say what the text is about and are evidence for nothing else
-        (:data:`HEADINGS_RULE`), so no layer accepts on them alone."""
+        (:data:`HEADINGS_RULE`), so no layer accepts on them alone.
+
+        ``introduction`` is what introduces the list the sentence is in. The
+        two are read together, but a number or a negation of the introduction
+        may be about other items, so there it is only a hint for the LLM.
+        ``introduces_list`` marks a sentence that introduces a list itself;
+        the passages are then those its items cite."""
         sentence = _strip_citations(sentence)
+        whole = f"{introduction}\n{sentence}" if introduction else sentence
 
         # 1. deterministic. Only a restatement of the whole span counts: any
         # fragment can drop what scopes it ("It is false that ...",
         # "Suppose ...").
-        if _normalize(sentence) and _normalize(sentence) == _normalize(span):
+        if _normalize(sentence) and _normalize(whole) == _normalize(span):
             return VerifierResult(SUPPORTED, "deterministic", "sentence restates the span")
         evidence = "\n".join(t for t in [context, *(t for t, _ in co_cited)] if t)
         all_headings = [*headings, *(h for _, hs in co_cited for h in hs)]
-        in_text = [i.to_dict() for i in check_fidelity(sentence, span, evidence)]
+        in_text = [i.to_dict() for i in check_fidelity(whole, span, evidence)]
         issues = in_text
         if all_headings:
             issues = [i.to_dict() for i in check_fidelity(
-                sentence, span, "\n".join([*all_headings, evidence]))]
+                whole, span, "\n".join([*all_headings, evidence]))]
         rejecting = [i for i in issues if _rejects(i)]
+        if introduction and rejecting:
+            rejecting = [i.to_dict() for i in check_fidelity(
+                sentence, span, "\n".join([*all_headings, evidence])) if _rejects(i.to_dict())]
         if rejecting:
             return VerifierResult(
                 UNSUPPORTED, "deterministic",
@@ -214,7 +249,7 @@ class LayeredVerifier:
 
         # 2. entailment
         if self.entailer is not None:
-            scores = self.entailer.predict(evidence or span, sentence)
+            scores = self.entailer.predict(evidence or span, whole)
             if scores.get("entailment", 0.0) >= self.entail_threshold:
                 return VerifierResult(
                     SUPPORTED, "entailment",
@@ -236,12 +271,16 @@ class LayeredVerifier:
                      "opener): " + "; ".join(i["message"] for i in issues) + "\n")
         try:
             result = self.llm.complete_json(
-                VERIFY_LAYERED_SYSTEM + ("\n\n" + HEADINGS_RULE if all_headings else ""),
+                "\n\n".join([VERIFY_LAYERED_SYSTEM]
+                            + [HEADINGS_RULE] * bool(all_headings)
+                            + [LIST_ITEM_RULE] * bool(introduction)
+                            + [INTRODUCES_LIST_RULE] * introduces_list),
                 VERIFY_LAYERED_USER_TEMPLATE.format(
                     span=span, hints=hints,
                     context="\n".join(
                         t for t in [context, *map(co_cited_text, co_cited)] if t) or span,
-                    headings=headings_block(headings), sentence=sentence),
+                    headings=headings_block(headings),
+                    sentence=with_introduction(sentence, introduction)),
                 max_tokens=256,
             )
         except Exception as e:

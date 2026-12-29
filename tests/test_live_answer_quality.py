@@ -12,7 +12,9 @@ from citefall.fidelity import headings, passage
 from citefall.ingest import _locate_joined_quote, ingest_file
 from citefall.query import _parse_citations, _split_answer, query
 from citefall.retrieval import FTSRetriever, HeadingRetriever, KeywordRetriever, default_retriever
-from citefall.verifier import HEADINGS_RULE, LayeredVerifier, baseline_verdict
+from citefall.verifier import (
+    HEADINGS_RULE, INTRODUCES_LIST_RULE, LIST_ITEM_RULE, LayeredVerifier, baseline_verdict,
+)
 from citefall.verifier_eval import evaluate
 from citefall.views import check_view
 
@@ -258,30 +260,54 @@ def test_headings_find_only_live_claims(store, policy):
 
 # ---------- the answer, split for the verifier ----------
 
+# (text, introduction, evidence beyond its own citations); an introduction
+# checked on its own is marked "intro"
 @pytest.mark.parametrize("answer,expected", [
-    ("One [claim:1]. Two [claim:2].", [("One [claim:1].", []), ("Two [claim:2].", [])]),
+    ("One [claim:1]. Two [claim:2].", [("One [claim:1].", "", []), ("Two [claim:2].", "", [])]),
     ("A fee applies:\n\n* late [claim:2].\n* by courier. [claim:3]\n\nNo more [claim:1].",
-     [("A fee applies:\n* late [claim:2].", []),
-      ("A fee applies:\n* by courier. [claim:3]", []),
-      ("No more [claim:1].", [])]),
-    # what the introduction cites is evidence for the items
-    ("A 15% fee [claim:2]:\n- late [claim:3]",
-     [("A 15% fee [claim:2]:", []), ("A 15% fee:\n- late [claim:3]", [2])]),
+     [("intro", "A fee applies:", "", [2, 3]),
+      ("* late [claim:2].", "A fee applies:", []),
+      ("* by courier. [claim:3]", "A fee applies:", []),
+      ("No more [claim:1].", "", [])]),
+    # what the introduction cites is evidence for the items, and it is already
+    # a sentence with its own citations
+    ("A 15% fee [claim:2]:\n- late [claim:3]\n- sent [claim:4]",
+     [("A 15% fee [claim:2]:", "", []), ("- late [claim:3]", "A 15% fee:", [2]),
+      ("- sent [claim:4]", "A 15% fee:", [2])]),
     # a cited sentence stands on its own
-    ("A fee applies [claim:2].\n- late [claim:3]",
-     [("A fee applies [claim:2].", []), ("- late [claim:3]", [])]),
+    ("A fee applies [claim:2].\n- late [claim:3]\n- sent [claim:4]",
+     [("A fee applies [claim:2].", "", []), ("- late [claim:3]", "", []),
+      ("- sent [claim:4]", "", [])]),
+    # one sentence in the list: it is a single sentence with the introduction
+    ("A fee applies:\n- late [claim:2]", [("A fee applies:\n- late [claim:2]", "", [])]),
+    ("A 15% fee [claim:2]:\n- late [claim:3]",
+     [("A 15% fee [claim:2]:", "", []), ("A 15% fee:\n- late [claim:3]", "", [2])]),
+    # an item of several sentences
+    ("Changes:\n- Paging: it was 50 [claim:2]. Now it is 500 [claim:3].",
+     [("intro", "Changes:", "", [2, 3]), ("- Paging: it was 50 [claim:2].", "Changes:", []),
+      ("Now it is 500 [claim:3].", "Changes:", [])]),
     # nested
     ("Fees:\n1. 15% if:\n   - late [claim:2]\n   - sent [claim:3]\n2. 40% if lost [claim:4]",
-     [("Fees:\n15% if:\n- late [claim:2]", []), ("Fees:\n15% if:\n- sent [claim:3]", []),
-      ("Fees:\n2. 40% if lost [claim:4]", [])]),
+     [("intro", "Fees:", "", [2, 3, 4]), ("intro", "15% if:", "Fees:", [2, 3]),
+      ("- late [claim:2]", "Fees:\n15% if:", []), ("- sent [claim:3]", "Fees:\n15% if:", []),
+      ("2. 40% if lost [claim:4]", "Fees:", [])]),
+    ("Fees:\n1. 15% if:\n   - late [claim:2]\n2. 40% if lost [claim:4]",
+     [("intro", "Fees:", "", [2, 4]), ("15% if:\n- late [claim:2]", "Fees:", []),
+      ("2. 40% if lost [claim:4]", "Fees:", [])]),
+    ("Fees [claim:1]:\n- 15% if:\n  - late [claim:2]\n  - sent [claim:3]",
+     [("Fees [claim:1]:", "", []), ("intro", "15% if:", "Fees:", [2, 3, 1]),
+      ("- late [claim:2]", "Fees:\n15% if:", [1]), ("- sent [claim:3]", "Fees:\n15% if:", [1])]),
     # an uncited item is checked with a cited one, as when a list was one sentence
-    ("Fees:\n- late\n- sent [claim:3]\n- lost", [("Fees:\n- late\n- sent [claim:3]\n- lost", [])]),
-    ("It is 15% [claim:2].\n- or 90%", [("It is 15% [claim:2].\n- or 90%", [])]),
+    ("Fees:\n- late\n- sent [claim:3]\n- lost",
+     [("Fees:\n- late\n- sent [claim:3]\n- lost", "", [])]),
+    ("It is 15% [claim:2].\n- or 90%", [("It is 15% [claim:2].\n- or 90%", "", [])]),
 ])
 def test_split_answer(answer, expected):
-    units = [u for u in _split_answer(answer) if _parse_citations(u[0])]
-    assert units == expected
-    assert sorted(r for s, _ in units for r in _parse_citations(s)) == sorted(_parse_citations(answer))
+    units = [u for u in _split_answer(answer) if u.is_introduction or _parse_citations(u.text)]
+    assert [(*["intro"] * u.is_introduction, u.text, u.introduction,
+             [i for _, i in u.evidence]) for u in units] == expected
+    assert (sorted(r for u in units for r in _parse_citations(u.text))
+            == sorted(_parse_citations(answer)))
 
 
 # ---------- the default verifier ----------
@@ -295,15 +321,22 @@ def test_whole_statement_cited_alone_is_checked_as_before(store):
         span=span, sentence="Returns get the full price back [claim:1]."))]
 
 
-def test_each_item_is_checked_against_its_own_claim_and_introduction(store, policy):
+def test_each_item_is_checked_against_its_own_claim_after_the_introduction(store, policy):
     llm = FakeLLM("The fee is 15% if returned:\n- late [claim:2]\n- by courier [claim:3]")
     result = query(store, llm, "refunds")
-    assert [c.claim_ids for c in result.citations] == [[2], [3]]
-    for (system, user), span, other in zip(llm.checks, ("after 30 days", "by courier"),
+    assert [(c.is_introduction, c.claim_ids) for c in result.citations] == [
+        (True, [2, 3]), (False, [2]), (False, [3])]
+    assert result.claim_ids_used == [2, 3]
+    (system, user), *items = llm.checks
+    assert system.startswith(Q.VERIFY_INTRODUCTION_SYSTEM) and LIST_ITEM_RULE not in system
+    assert "after 30 days" in user and "by courier" in user
+    assert user.split("Introduction:")[1].split("\n")[0] == " The fee is 15% if returned:"
+    for (system, user), span, other in zip(items, ("after 30 days", "by courier"),
                                            ("by courier", "after 30 days")):
-        assert system.startswith(Q.VERIFY_WITH_CONTEXT_SYSTEM)
+        assert system.startswith(Q.VERIFY_WITH_CONTEXT_SYSTEM) and LIST_ITEM_RULE in system
         assert "A fee of 15% applies if the item is returned:" in user
-        assert "The fee is 15% if returned:" in user.split("Sentence:")[1]
+        # said of this item, but told apart from its own words
+        assert "introduced by:\n---\nThe fee is 15% if returned:" in user.split("Sentence:")[1]
         assert span in user and other not in user
 
 
@@ -323,11 +356,107 @@ def test_a_retracted_claim_in_the_introduction_lends_no_evidence(store, policy):
     assert all("damaged" not in user for _, user in llm.checks)
 
 
-def test_rejections_still_flag_each_item(store, policy):
-    llm = FakeLLM("The fee is 90% if:\n- late [claim:2]\n- by courier [claim:3]", "PARTIAL")
+class Judge(FakeLLM):
+    """Rejects a check for each (kind, text) of ``wrong`` it matches: "intro"
+    or "item", and what the prompt must contain."""
+
+    def __init__(self, answer, *wrong):
+        super().__init__(answer)
+        self.wrong = wrong
+
+    def complete_json(self, system, user, max_tokens=4096):
+        super().complete_json(system, user, max_tokens)
+        kind = "intro" if system.startswith(Q.VERIFY_INTRODUCTION_SYSTEM) else "item"
+        bad = any(k == kind and t in user for k, t in self.wrong)
+        return {"verdict": "PARTIAL" if bad else "GROUNDED", "reason": f"{kind} is wrong"}
+
+
+def test_an_introduction_wrong_for_every_item_flags_them_all(store, policy):
+    llm = Judge("The fee is 90% if:\n- late [claim:2]\n- by courier [claim:3]",
+                ("intro", "90%"), ("item", "90%"))
     result = query(store, llm, "refunds")
-    assert [c.verdict for c in result.citations] == ["PARTIAL"] * 2
+    assert [c.verdict for c in result.citations] == ["PARTIAL"] * 3
     assert "[PARTIAL] `[claim:2]`" in result.answer and "[PARTIAL] `[claim:3]`" in result.answer
+
+
+def test_an_introduction_wrong_for_one_item_flags_that_item(store, policy):
+    # 15% is right for claim 2; claim 4's own words are right, but at 40%
+    llm = Judge("The fee is 15% if:\n- late [claim:2]\n- lost by the buyer [claim:4]",
+                ("item", "- lost by the buyer [claim:4]\n\nThe list it is in is introduced "
+                         "by:\n---\nThe fee is 15% if:"))
+    result = query(store, llm, "refunds")
+    assert [c.verdict for c in result.citations] == ["GROUNDED", "GROUNDED", "PARTIAL"]
+
+
+def test_a_topic_no_item_covers_flags_the_introduction_alone(store, policy):
+    llm = Judge("Fees and gift cards:\n- late: 15% [claim:2]\n- lost: 40% [claim:4]",
+                ("intro", "gift cards"))
+    result = query(store, llm, "refunds")
+    intro = result.citations[0]
+    assert (intro.sentence, intro.is_introduction) == ("Fees and gift cards:", True)
+    assert [c.verdict for c in result.citations] == ["PARTIAL", "GROUNDED", "GROUNDED"]
+    # it has no citation to be named by, so the flag says what it is
+    assert result.answer.endswith(
+        "**Verifier flags:**\n- [PARTIAL] the line introducing a list "
+        "(checked against claims 2, 4) — intro is wrong\n  > Fees and gift cards:")
+    # and it stays flagged when served from the cache
+    again = query(store, llm, "refunds")
+    assert again.from_cache and again.answer == result.answer
+
+
+def test_an_introduction_gets_no_evidence_from_uncitable_claims(store, policy):
+    store.conn.execute("UPDATE claims SET status = 'retracted' WHERE id = 4")
+    answer = "Fees:\n- late [claim:2]\n- lost [claim:4]"
+    llm = FakeLLM(answer)
+    result = query(store, llm, "refunds")
+    assert [c.verdict for c in result.citations] == ["GROUNDED", "GROUNDED", "UNCITABLE"]
+    assert result.citations[0].claim_ids == [2]
+    assert all("damaged" not in user for _, user in llm.checks)
+    # nothing left to check it against: flagged without asking
+    store.conn.execute("UPDATE claims SET status = 'retracted' WHERE id = 2")
+    llm = FakeLLM(answer)
+    result = query(store, llm, "refunds", use_cache=False)
+    assert [c.verdict for c in result.citations] == ["UNGROUNDED", "UNCITABLE", "UNCITABLE"]
+    assert llm.checks == []
+    # without the verifier only what can't be cited is reported
+    result = query(store, llm, "refunds", verify=False)
+    assert [c.is_introduction for c in result.citations] == [False, False]
+
+
+def test_an_answer_whose_introduction_check_failed_is_not_cached(store, policy):
+    class Fails(FakeLLM):
+        def complete_json(self, system, user, max_tokens=4096):
+            if system.startswith(Q.VERIFY_INTRODUCTION_SYSTEM):
+                raise RuntimeError("503")
+            return super().complete_json(system, user, max_tokens)
+
+    result = query(store, Fails("Fees:\n- late [claim:2]\n- lost [claim:4]"), "refunds")
+    assert [c.verdict for c in result.citations] == ["ERROR", "GROUNDED", "GROUNDED"]
+    assert not query(store, FakeLLM(), "refunds").from_cache
+
+
+def test_one_extra_check_per_list(store, policy):
+    llm = FakeLLM("Fees:\n1. 15% if:\n   - late [claim:2]\n   - sent [claim:3]\n"
+                  "2. 40% if lost [claim:4]")
+    query(store, llm, "refunds")
+    intros = [u for s, u in llm.checks if s.startswith(Q.VERIFY_INTRODUCTION_SYSTEM)]
+    assert len(llm.checks) == 5 and len(intros) == 2
+    # the inner one is an item of the outer list
+    assert "15% if:\n\nThe list it is in is introduced by:\n---\nFees:" in intros[1]
+    assert "damaged" in intros[0] and "damaged" not in intros[1]
+
+
+def test_items_and_introductions_can_rest_on_concepts(store, policy):
+    cid = store.add_concept("refund", "Late returns cost 15%.", "summary", 0.9,
+                            [(2, "premise")])
+    store.update_concept_status(cid, "active")
+    llm = FakeLLM(f"Refund fees:\n- late: 15% [concept:{cid}]\n- lost: 40% [claim:4]")
+    result = query(store, llm, "refunds")
+    assert (result.citations[0].claim_ids, result.citations[0].concept_ids) == ([4], [cid])
+    assert "after 30 days" in llm.checks[0][1] and "damaged" in llm.checks[0][1]
+    system, user = llm.checks[1]
+    assert system.startswith(Q.VERIFY_CONCEPT_SYSTEM) and LIST_ITEM_RULE in system
+    assert "Refund fees:" in user
 
 
 def test_eval_baseline_reads_a_fragment_in_its_context():
@@ -480,6 +609,36 @@ def test_layered_verifier_reads_the_introduction_and_rejects_the_rest(
         store, policy, sentence, verdict):
     result = query(store, FakeLLM(sentence), "refunds", verifier=LayeredVerifier(None))
     assert [c.verdict for c in result.citations] == [verdict]
+
+
+@pytest.mark.parametrize("answer,verdicts", [
+    # 40% is only in claim 4's text and 15% only in claim 2's
+    ("Fees of 15% and 40%:\n- late [claim:2]\n- lost [claim:4]", ["UNCERTAIN"] * 3),
+    ("Fees of 15% and 90%:\n- late [claim:2]\n- lost [claim:4]",
+     ["UNGROUNDED", "UNCERTAIN", "UNCERTAIN"]),
+    ("No fee applies:\n- late [claim:2]\n- lost [claim:4]",
+     ["UNGROUNDED", "UNCERTAIN", "UNCERTAIN"]),
+    # an item's own number is checked as ever, even if the introduction has it too
+    ("Fees of 90%:\n- late: 90% [claim:2]\n- lost: 40% [claim:4]",
+     ["UNGROUNDED", "UNGROUNDED", "UNCERTAIN"]),
+    # an item restating its span is not enough: the introduction may be wrong
+    ("The fee is 40% if:\n2) after 30 days [claim:2]\n- lost by the buyer [claim:4]",
+     ["UNCERTAIN"] * 3),
+])
+def test_layered_verifier_on_lists(store, policy, answer, verdicts):
+    result = query(store, FakeLLM(answer), "refunds", verifier=LayeredVerifier(None))
+    assert [c.verdict for c in result.citations] == verdicts
+
+
+def test_layered_verifier_tells_the_llm_about_the_list(store, policy):
+    llm = FakeLLM("Fees of 15% and 40%:\n- late [claim:2]\n- lost [claim:4]", "SUPPORTED")
+    result = query(store, llm, "refunds", verifier=LayeredVerifier(llm))
+    assert [c.verdict for c in result.citations] == ["GROUNDED"] * 3
+    (intro, seen), (item, user), _ = llm.checks
+    assert INTRODUCES_LIST_RULE in intro and LIST_ITEM_RULE not in intro
+    assert "after 30 days" in seen and "damaged" in seen
+    assert LIST_ITEM_RULE in item and INTRODUCES_LIST_RULE not in item
+    assert "40" in user.split("A lexical check noted")[1].split("\n")[0]
 
 
 # ---------- language ----------

@@ -23,7 +23,9 @@ from .keywords import extract_keywords as _extract_keywords, is_searchable, matc
 from .llm import LLM
 from .log import log
 from .retrieval import Retriever, default_retriever
-from .verifier import HEADINGS_RULE, CoCited, co_cited_text, headings_block
+from .verifier import (
+    HEADINGS_RULE, LIST_ITEM_RULE, CoCited, co_cited_text, headings_block, with_introduction,
+)
 
 # ---------------------------------------------------------------------------
 # Verdict ordering (worst wins when aggregating a multi-citation sentence).
@@ -225,6 +227,36 @@ VERIFY_AROUND_RULE = """
   A fact stated only there is not supported by this span."""
 
 
+# The line introducing a list, when it cites nothing itself (see _split_answer).
+VERIFY_INTRODUCTION_SYSTEM = """You are a verifier. An answer has a list whose items cite passages
+of the sources. Given the line introducing the list and all the passages the
+items cite, determine whether the passages, taken together, support what the
+introduction says.
+
+Reply in JSON: {"verdict": "GROUNDED" | "PARTIAL" | "UNGROUNDED", "reason": "one short sentence"}
+
+- GROUNDED: everything the introduction states (who, what, how much, when,
+  under which condition, what is or isn't so) is stated or clearly implied by
+  the passages, each part by at least one of them, and every topic it says the
+  list covers is covered by at least one. An introduction that states nothing
+  and only announces a list is GROUNDED too.
+- PARTIAL: some of it is supported, but it adds or changes something.
+- UNGROUNDED: the passages do not support it, or contradict it.
+
+The introduction need not mention everything the passages say. In your reason,
+name what is not supported."""
+
+
+VERIFY_INTRODUCTION_USER_TEMPLATE = """Passages the items cite:
+---
+{passages}
+---
+
+Introduction: {sentence}
+
+Verdict (JSON)."""
+
+
 # --- VERIFY_CONCEPT (verbatim from 90-prompts.md) ---
 
 VERIFY_CONCEPT_SYSTEM = """You are a verifier for concept citations. Given a concept's supporting
@@ -269,6 +301,11 @@ class Citation:
     per_claim: dict[int, tuple[str, str]] = field(default_factory=dict)
     # per-ref verdicts keyed by (kind, id). Superset of per_claim for backward compat.
     per_ref: dict[tuple[str, int], tuple[str, str]] = field(default_factory=dict)
+    # For a list item, the line introducing the list, which it was read with.
+    introduction: str = ""
+    # True when ``sentence`` is such a line itself. It has no citation of its
+    # own: claim_ids and concept_ids are what it was checked against.
+    is_introduction: bool = False
 
 
 @dataclass
@@ -428,17 +465,42 @@ _LIST_LINE = re.compile(r"([ \t]*)(?:[-*+•–]|\d{1,3}[.)]|[a-zA-Z][.)])[ \t]+
 _CITATIONS_LINE = re.compile(rf"^\s*(?:{CITE_RE.pattern}[\s.;,]*)+$")
 
 
-def _split_answer(text: str) -> list[tuple[str, list[int]]]:
+@dataclass
+class _Lead:
+    """A line of an answer that introduces a list."""
+    indent: int
+    text: str
+    refs: list[tuple[str, int]]  # what it cites itself
+    under: list["_Lead"]         # the lines introducing the lists it is in
+    units: list["_Unit"] = field(default_factory=list)  # the sentences in its list
+
+
+@dataclass
+class _Unit:
+    """A sentence of an answer as it is to be verified."""
+    text: str
+    # The lines introducing the lists it is in, outermost first. It is read
+    # after them, but what they say of the list as a whole is checked apart.
+    introduction: str = ""
+    # Refs that are evidence too, though ``text`` doesn't cite them: what the
+    # introduction cites or, for an introduction, what the items cite.
+    evidence: list[tuple[str, int]] = field(default_factory=list)
+    is_introduction: bool = False
+
+
+def _split_answer(text: str) -> list[_Unit]:
     """The sentences of an answer as they are to be verified. Prose splits as
     in :func:`_split_sentences`. Each list item is a sentence of its own,
-    preceded by the line that introduces the list, without which it says
-    nothing ("- with premeditation"): so the introduction is checked with
-    every item, and an item only against its own citations.
+    checked against its own citations and read after the line that introduces
+    the list, without which it says nothing ("- with premeditation").
 
-    Each sentence comes with the claims cited by its introduction. The
-    introduction is also a sentence itself when it has citations. An item with
-    no citation stays joined to the next one (the last to the previous), so
-    that it doesn't go unchecked."""
+    That line may say more than one item does ("Limits and paging changed:"),
+    so it is a sentence itself: with its own citations if it has any, else
+    with those of all its items. If only one sentence follows it, the two are
+    a single sentence instead: the evidence would be the same.
+
+    An item with no citation stays joined to the next one (the last to the
+    previous), so that it doesn't go unchecked."""
     # 1. blocks: [indent or None for prose, marker, text]
     blocks: list[list] = []
     after_blank = False
@@ -453,9 +515,9 @@ def _split_answer(text: str) -> list[tuple[str, list[int]]]:
             blocks.append([None, "", line])
         after_blank = not line.strip()
 
-    # 2. sentences
-    out: list[tuple[str, list[int]]] = []
-    leads: list[tuple[int, str, list[int]]] = []  # (indent, text, claims cited)
+    # 2. sentences, each with the leads it is under
+    out: list[tuple[_Unit, list[_Lead]]] = []
+    leads: list[_Lead] = []
     waiting = ""   # uncited items not yet joined to a cited one
     for n, (indent, marker, body) in enumerate(blocks):
         opens_list = n + 1 < len(blocks) and blocks[n + 1][0] is not None and (
@@ -464,11 +526,9 @@ def _split_answer(text: str) -> list[tuple[str, list[int]]]:
         parts = _split_sentences(body)
         if indent is None:
             leads = []
-            out += [(p, []) for p in parts]
+            out += [(_Unit(p), []) for p in parts]
         else:
-            leads = [x for x in leads if x[0] < indent]
-            intro = "\n".join(x[1] for x in leads)
-            claims = [c for x in leads for c in x[2]]
+            leads = [x for x in leads if x.indent < indent]
             for i, part in enumerate(parts):
                 if i == 0:
                     part = marker + part
@@ -477,20 +537,37 @@ def _split_answer(text: str) -> list[tuple[str, list[int]]]:
                         break  # it introduces the items below it
                     waiting += part + "\n"
                     continue
-                out.append(("\n".join(t for t in (intro, waiting + part) if t), claims))
+                unit = _Unit(waiting + part)
+                out.append((unit, leads))
+                for x in leads:
+                    x.units.append(unit)
                 waiting = ""
             if waiting and ends_list:
                 if out:
-                    out[-1] = (out[-1][0] + "\n" + waiting.strip(), out[-1][1])
+                    out[-1][0].text += "\n" + waiting.strip()
                 waiting = ""
         if opens_list and parts:
             refs = _parse_citations(parts[-1])
             lead = re.sub(rf"\s*{CITE_RE.pattern}", "", parts[-1]).strip()
             # A cited full sentence before a list stands on its own.
             if not refs or lead.endswith(":"):
-                leads.append((-1 if indent is None else indent, lead,
-                              [i for k, i in refs if k == "claim"]))
-    return out
+                leads = [*leads, _Lead(-1 if indent is None else indent, lead, refs, leads)]
+
+    # 3. introductions: joined to an only sentence, or apart from several
+    units: list[_Unit] = []
+    for unit, above in out:
+        for x in above:
+            if len(x.units) > 1 and x.units[0] is unit and not x.refs:
+                items = [r for u in x.units for r in _parse_citations(u.text)]
+                units.append(_Unit(
+                    x.text, "\n".join(y.text for y in x.under),
+                    list(dict.fromkeys(items + [r for y in x.under for r in y.refs])),
+                    is_introduction=True))
+        unit.introduction = "\n".join(x.text for x in above if len(x.units) > 1)
+        unit.text = "\n".join([x.text for x in above if len(x.units) == 1] + [unit.text])
+        unit.evidence = [r for x in above for r in x.refs]
+        units.append(unit)
+    return units
 
 
 def _parse_claim_ids(sentence: str) -> list[int]:
@@ -1187,13 +1264,12 @@ def query(
 
     # split once: both verification and cache-key computation walk the sentences
     units = _split_answer(answer)
-    sentences = [sent for sent, _ in units]
     retrieved_ids = {r["id"] for r in claim_rows}
 
     # What can't be cited is rejected before, and regardless of, the verifier:
     # its span may well support the sentence. The caller can admit retracted
     # claims; they are then verified, and named as retracted in the answer.
-    cited = {ref for sent in sentences for ref in _parse_citations(sent)}
+    cited = {ref for unit in units for ref in _parse_citations(unit.text)}
     not_citable = store.uncitable_refs(sorted(cited))
     retracted_used = sorted(
         i for (k, i), status in not_citable.items() if k == "claim" and status == "retracted")
@@ -1205,7 +1281,13 @@ def query(
     # 6. verifier pass: for each cited ref in each sentence, check grounding
     citations: list[Citation] = []
     if verify or rejected:
-        for sent, intro_claims in units:
+        for unit in units:
+            sent = unit.text
+            if unit.is_introduction:
+                if verify:
+                    citations.append(_check_introduction(
+                        llm, verifier, store, unit, rejected.keys()))
+                continue
             cited_refs = _parse_citations(sent)
             if not cited_refs or not (verify or rejected.keys() & set(cited_refs)):
                 continue
@@ -1219,14 +1301,18 @@ def query(
                 elif not verify:
                     continue
                 elif kind == "claim":
-                    others = [c for c in dict.fromkeys(sent_claim_ids + intro_claims)
+                    others = [c for c in dict.fromkeys(
+                                  sent_claim_ids + [i for k, i in unit.evidence if k == "claim"])
                               if c != cid and ("claim", c) not in rejected]
                     if verifier is not None:
-                        verdict_reason = _verify_layered(verifier, store, sent, cid, others)
+                        verdict_reason = _verify_layered(
+                            verifier, store, sent, cid, others, unit.introduction)
                     else:
-                        verdict_reason = _verify_one(llm, store, sent, cid, others)
+                        verdict_reason = _verify_one(
+                            llm, store, sent, cid, others, unit.introduction)
                 else:
-                    verdict_reason = _verify_concept_citation(llm, store, sent, cid)
+                    verdict_reason = _verify_concept_citation(
+                        llm, store, sent, cid, unit.introduction)
                 per_ref[(kind, cid)] = verdict_reason
                 if kind == "claim":
                     per_claim[cid] = verdict_reason
@@ -1244,6 +1330,7 @@ def query(
                 reason=agg_reason,
                 per_claim=per_claim,
                 per_ref=per_ref,
+                introduction=unit.introduction,
             ))
 
     # 7. annotate answer with verdicts
@@ -1272,7 +1359,9 @@ def query(
     # 8. cache (refreshed even under use_cache=False; only a non-default
     # view stays out of it, and one whose verifier failed: caching it would
     # turn a transient API error into a permanent flag)
-    verifier_failed = any(v == "ERROR" for c in citations for v, _ in c.per_ref.values())
+    verifier_failed = any(
+        v == "ERROR" for c in citations
+        for v in [c.verdict, *(v for v, _ in c.per_ref.values())])
     if default_view and verifier_failed:
         log("view_not_cached", level="warning", code="verifier_error",
             message="a verifier call failed; the next ask will retry")
@@ -1312,10 +1401,11 @@ def _co_cited(store: Store, claim_ids) -> list[CoCited]:
 
 def _verify_one(
     llm: LLM, store: Store, sentence: str, claim_id: int, co_cited: list[int] = (),
+    introduction: str = "",
 ) -> tuple[str, str]:
     """Verify a sentence against one cited claim's span, read in the statement
     it is part of, under its headings, and together with the other claims the
-    sentence cites.
+    sentence cites. A list item is read after its ``introduction``.
 
     Returns (verdict, reason). Verdict is one of GROUNDED | PARTIAL | UNGROUNDED
     | ERROR. ERROR means the verifier itself couldn't decide (parse/API failure),
@@ -1326,11 +1416,13 @@ def _verify_one(
         return "UNGROUNDED", "cited claim not found"
     return _verify_span(llm, p.span, sentence, statement=p.statement,
                         headings=p.headings, around=p.around,
-                        co_cited=_co_cited(store, co_cited), claim_id=claim_id)
+                        co_cited=_co_cited(store, co_cited), claim_id=claim_id,
+                        introduction=introduction)
 
 
 def _verify_layered(
     verifier, store: Store, sentence: str, claim_id: int, co_cited: list[int] = (),
+    introduction: str = "",
 ) -> tuple[str, str]:
     """Verify with a LayeredVerifier, against the span and its context
     (:class:`~citefall.fidelity.Passage`).
@@ -1340,7 +1432,8 @@ def _verify_layered(
     p = store.get_passage(claim_id)
     if p is None:
         return "UNGROUNDED", "cited claim not found"
-    r = verifier.verify(sentence, p.span, p.text, p.headings, _co_cited(store, co_cited))
+    r = verifier.verify(sentence, p.span, p.text, p.headings, _co_cited(store, co_cited),
+                        introduction=introduction)
     return _LAYERED_TO_ASK[r.verdict], f"[{r.layer}] {r.reason}"
 
 
@@ -1348,10 +1441,12 @@ def _verify_span(
     llm: LLM, span: str, sentence: str, *, statement: str = "",
     headings: list[str] = (), around: str = "",
     co_cited: list[CoCited] = (), claim_id: Optional[int] = None,
+    introduction: str = "",
 ) -> tuple[str, str]:
     """The LLM span check behind :func:`_verify_one`, on a raw span. Also the
     baseline the layered verifier is measured against. ``around``, the text
     around the span, is only used to check the headings against."""
+    sentence = with_introduction(sentence, introduction)
     system, user = VERIFY_SYSTEM, VERIFY_USER_TEMPLATE.format(span=span, sentence=sentence)
     evidence = ""
     if statement:
@@ -1369,6 +1464,14 @@ def _verify_span(
             system += "\n\n" + HEADINGS_RULE + (VERIFY_AROUND_RULE if headings else "")
         user = VERIFY_WITH_CONTEXT_USER_TEMPLATE.format(
             span=span, evidence=evidence, sentence=sentence)
+    if introduction:
+        system += "\n\n" + LIST_ITEM_RULE
+    return _ask_verdict(llm, system, user, claim_id=claim_id)
+
+
+def _ask_verdict(llm: LLM, system: str, user: str, **logged) -> tuple[str, str]:
+    """(verdict, reason) from the LLM: ERROR if the call failed, UNGROUNDED if
+    the reply names no verdict."""
     try:
         result = llm.complete_json(system, user, max_tokens=256)
         verdict = str(result.get("verdict", "UNGROUNDED")).upper()
@@ -1380,15 +1483,47 @@ def _verify_span(
         log(
             "verifier_error",
             level="warning",
-            claim_id=claim_id,
+            **logged,
             error=type(e).__name__,
             message=str(e),
         )
         return "ERROR", f"verifier error: {e}"
 
 
+def _check_introduction(
+    llm: LLM, verifier, store: Store, unit: _Unit, rejected,
+) -> Citation:
+    """Check the line introducing a list against everything its items cite,
+    taken together. What can't be cited is no evidence here either."""
+    refs = [r for r in unit.evidence if r not in rejected]
+    claim_ids = [i for k, i in refs if k == "claim"]
+    concept_ids = [i for k, i in refs if k == "concept"]
+    passages = _co_cited(store, claim_ids) + [
+        (span, []) for i in concept_ids for sup in store.get_concept_supports(i)
+        if (span := store.get_span_text(sup["claim_id"]))]
+    if not passages:
+        verdict, reason = "UNGROUNDED", "nothing its items cite can be used as evidence"
+    elif verifier is not None:
+        (text, headings), *others = passages
+        r = verifier.verify(unit.text, text, text, headings, others,
+                            introduction=unit.introduction, introduces_list=True)
+        verdict, reason = _LAYERED_TO_ASK[r.verdict], f"[{r.layer}] {r.reason}"
+    else:
+        system = VERIFY_INTRODUCTION_SYSTEM
+        if any(headings for _, headings in passages):
+            system += "\n\n" + HEADINGS_RULE
+        if unit.introduction:
+            system += "\n\n" + LIST_ITEM_RULE
+        verdict, reason = _ask_verdict(llm, system, VERIFY_INTRODUCTION_USER_TEMPLATE.format(
+            passages="\n---\n".join(map(co_cited_text, passages)),
+            sentence=with_introduction(unit.text, unit.introduction)), claim_ids=claim_ids)
+    return Citation(
+        sentence=unit.text, claim_ids=claim_ids, concept_ids=concept_ids, verdict=verdict,
+        reason=reason, introduction=unit.introduction, is_introduction=True)
+
+
 def _verify_concept_citation(
-    llm: LLM, store: Store, sentence: str, concept_id: int,
+    llm: LLM, store: Store, sentence: str, concept_id: int, introduction: str = "",
 ) -> tuple[str, str]:
     """Verify a sentence against a concept's supporting claim spans (union).
 
@@ -1415,9 +1550,10 @@ def _verify_concept_citation(
 
     try:
         result = llm.complete_json(
-            VERIFY_CONCEPT_SYSTEM,
+            VERIFY_CONCEPT_SYSTEM + ("\n\n" + LIST_ITEM_RULE if introduction else ""),
             VERIFY_CONCEPT_USER_TEMPLATE.format(
-                spans_block=spans_block, sentence=sentence,
+                spans_block=spans_block,
+                sentence=with_introduction(sentence, introduction),
             ),
             max_tokens=256,
         )
@@ -1477,8 +1613,13 @@ def _annotate_answer(answer: str, citations: list[Citation]) -> str:
         return answer
     lines = [_FLAGS_FOOTER]
     for c in flagged:
+        if c.is_introduction:  # no citation of its own to name
+            checked = "; ".join(f"{kind} {', '.join(map(str, ids))}" for kind, ids in
+                                (("claims", c.claim_ids), ("concepts", c.concept_ids)) if ids)
+            lines.append(f"- [{c.verdict}] the line introducing a list"
+                         f"{f' (checked against {checked})' if checked else ''} — {c.reason}")
         # prefer per-ref detail when available
-        if c.per_ref:
+        elif c.per_ref:
             for (kind, cid), (v, r) in c.per_ref.items():
                 if v == "GROUNDED":
                     continue
