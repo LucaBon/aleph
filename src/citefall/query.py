@@ -178,8 +178,8 @@ Verdict (JSON)."""
 
 
 # Used instead when the span isn't the whole evidence: it is a fragment of a
-# longer statement, it is under a heading, or the sentence cites other claims
-# too. A whole statement without headings, cited alone, keeps the prompt above.
+# longer statement, or the sentence cites other claims too. A span that is a
+# whole statement and is cited alone keeps the prompt above, unchanged.
 VERIFY_WITH_CONTEXT_SYSTEM = """You are a verifier. Given a source span and a sentence that
 cites it, determine whether the sentence is supported.
 
@@ -187,19 +187,14 @@ The span may come with:
 - the statement it is part of. It tells how to read the span: a list item
   falls under what the line introducing the list says, a clause under the rest
   of its sentence.
-- the headings it is under, outermost first. They only tell which document and
-  section the span belongs to.
-- the other passages the same sentence cites, each with its own headings.
+- the other passages the same sentence cites.
 
 Check two things:
 1. Is every factual element of the sentence (who, what, how much, when, under
    which condition) stated or clearly implied by the span, its statement and
    the other cited passages, taken together? Each fact must go with what the
    source says it about: a value the source gives for one case doesn't support
-   the sentence giving it for another. Headings support only the part of the
-   sentence that says which document, section, article, version or edition a
-   fact is from, and that part must match them. A fact that only a heading
-   states or suggests is not supported.
+   the sentence giving it for another.
 2. Does the span itself support some part of the sentence? The statement around
    it may mention other cases. A sentence about those only is not supported by
    this span.
@@ -1299,25 +1294,18 @@ def query(
 # Verification
 # ---------------------------------------------------------------------------
 
-def _co_cited_text(store: Store, claim_ids, headings: bool = False) -> list[str]:
+def _co_cited_text(store: Store, claim_ids) -> list[str]:
     """What the other claims cited by a sentence contribute as evidence: each
-    span, inside the statement it is part of, after its headings if asked."""
+    span, inside the statement it is part of."""
     passages = [p for c in claim_ids if (p := store.get_passage(c)) is not None]
-    if headings:
-        return [_under_headings(p.headings) + (p.statement or p.span) for p in passages]
     return [p.statement or p.span for p in passages]
-
-
-def _under_headings(headings: list[str]) -> str:
-    return f"(under the headings: {' > '.join(headings)})\n" if headings else ""
 
 
 def _verify_one(
     llm: LLM, store: Store, sentence: str, claim_id: int, co_cited: list[int] = (),
 ) -> tuple[str, str]:
     """Verify a sentence against one cited claim's span, read in the statement
-    it is part of, under its headings and together with the other claims the
-    sentence cites.
+    it is part of and together with the other claims the sentence cites.
 
     Returns (verdict, reason). Verdict is one of GROUNDED | PARTIAL | UNGROUNDED
     | ERROR. ERROR means the verifier itself couldn't decide (parse/API failure),
@@ -1326,9 +1314,8 @@ def _verify_one(
     p = store.get_passage(claim_id)
     if p is None:
         return "UNGROUNDED", "cited claim not found"
-    return _verify_span(llm, p.span, sentence, statement=p.statement, headings=p.headings,
-                        co_cited=_co_cited_text(store, co_cited, headings=True),
-                        claim_id=claim_id)
+    return _verify_span(llm, p.span, sentence, statement=p.statement,
+                        co_cited=_co_cited_text(store, co_cited), claim_id=claim_id)
 
 
 def _verify_layered(
@@ -1349,15 +1336,12 @@ def _verify_layered(
 
 def _verify_span(
     llm: LLM, span: str, sentence: str, *, statement: str = "",
-    headings: list[str] = (), co_cited: list[str] = (), claim_id: Optional[int] = None,
+    co_cited: list[str] = (), claim_id: Optional[int] = None,
 ) -> tuple[str, str]:
     """The LLM span check behind :func:`_verify_one`, on a raw span. Also the
     baseline the layered verifier is measured against."""
     system, user = VERIFY_SYSTEM, VERIFY_USER_TEMPLATE.format(span=span, sentence=sentence)
     evidence = ""
-    if headings:
-        evidence += ("\nThe headings the span is under:\n---\n" + "\n".join(headings)
-                     + "\n---\n")
     if statement:
         evidence += f"\nThe statement the span is part of:\n---\n{statement}\n---\n"
     if co_cited:

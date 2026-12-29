@@ -21,22 +21,19 @@ One JSON object per line:
 | `id` | yes | Unique pair id |
 | `span` | yes | The cited span, verbatim from the source |
 | `context` | no | The span's context window (`citefall.fidelity.context_window`) |
-| `headings` | no | The headings above the span, outermost first (`citefall.fidelity.headings`) |
 | `sentence` | yes | The sentence that cites the span |
 | `label` | yes | `SUPPORTED` or `UNSUPPORTED` |
-| `error_type` | for `UNSUPPORTED` | What is wrong, e.g. `number`, `date`, `negation`, `entity-swap`, `scope`, `overgeneralization`, `addition`, `contradiction`, `heading-wrong-section` |
+| `error_type` | for `UNSUPPORTED` | What is wrong, e.g. `number`, `date`, `negation`, `entity-swap`, `scope`, `overgeneralization`, `addition`, `contradiction`, `outside-context` |
 | `labeler` | yes | `human:<id>` or `draft:<id>` |
 | `source` | no | Source file the span came from |
 
 ## Labeling rule
 
-Judge the sentence against the `span`, `context` and `headings` shown in the pair, not against the rest of the document. A sentence is `SUPPORTED` only if every factual element in it (numbers, dates, units, negation, named entities, scope, and causal claims) is stated or clearly implied there. Headings count only for what says which document, section, article or version a fact is from. A fact that only a heading states or suggests is not supported.
+Judge the sentence against the `span` and `context` shown in the pair, not against the rest of the document. A sentence is `SUPPORTED` only if every factual element in it (numbers, dates, units, negation, named entities, scope, and causal claims) is stated or clearly implied there.
 
-Three draft pairs (`v021`, `v035`, `v037`) name a policy or a memo by the date in its section heading. They were `UNSUPPORTED` (`outside-context`) while no verifier in the eval saw headings, and are now `SUPPORTED`. Rates computed before that change aren't comparable on those three.
+This rule makes three draft pairs (`v021`, `v035`, `v037`) `UNSUPPORTED` with `error_type: outside-context`. Each takes a date from a section heading. The heading is in the source, but it is outside the context window, which stops at paragraph breaks. Whether the context window should include the enclosing section heading is an open design question. These pairs measure its cost. In `aleph` itself the layered verifier now reads the headings (`fidelity.Passage.context`); the default verifier doesn't. The pairs carry their own `context`, without headings, so neither shows in these rates.
 
-`heading_pairs.jsonl` holds 28 more draft pairs about headings, 14 English and 14 Italian. In 10 the sentence rightly names the section. In 18 it is wrong: the wrong article or version (`heading-wrong-section`), the right one with a fact from elsewhere (`heading-other-section-fact`), or a fact only a title states or suggests (`heading-only-fact`).
-
-The baseline reads a span that is a fragment inside the sentence or list item it is part of, as `ask` does, taking it from the pair's `context`, and under the pair's `headings`.
+The baseline reads a span that is a fragment inside the sentence or list item it is part of, as `ask` does, taking it from the pair's `context`.
 
 ## Rates
 
@@ -64,4 +61,4 @@ python -m citefall.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
 
 `--model` picks the LLM. `--mock-llm FIXTURES` swaps in the offline MockLLM, which is only useful for testing the harness. Each report includes the confusion matrix, false accepts by `error_type`, which layer decided each pair, token usage, and every misjudged pair with the verifier's reason.
 
-On the draft set, the deterministic layer decides 10 of 49 pairs (3 `SUPPORTED`, 7 `UNSUPPORTED`) with no errors, and leaves the rest `UNCERTAIN`. Because of the bias described above, this is a smoke result and not an accuracy claim.
+On the draft set, the deterministic layer decides 14 of 49 pairs (3 `SUPPORTED`, 11 `UNSUPPORTED`) with no errors, and leaves the rest `UNCERTAIN`. Because of the bias described above, this is a smoke result and not an accuracy claim.
