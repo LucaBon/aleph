@@ -1462,7 +1462,7 @@ class Store:
         Cached views stay: a new claim takes no support away from them. They
         may no longer be complete, so ``ingest`` and ``claim-add``, which feed
         ``ask``, clear the cache themselves."""
-        from .fidelity import check_fidelity, context_window
+        from .fidelity import check_fidelity, context_window, passage
 
         written_subject = self.normalize_subject(subject)
         canonical_subject = self.resolve_subject(subject)
@@ -1481,10 +1481,10 @@ class Store:
                 and content[span_start:span_end].strip()):
             raise InvalidSpan(source_id, span_start, span_end, len(content))
         c_start, c_end = context_window(content, span_start, span_end)
+        where = passage(content, span_start, span_end, (c_start, c_end))
         issues = check_fidelity(
             _fidelity_text(proposition, predicate, object_),
-            content[span_start:span_end], content[c_start:c_end],
-        )
+            where.span, where.context, where.lead_in)
         with self.tx() as cx:
             cur = cx.execute(
                 """
@@ -1524,6 +1524,23 @@ class Store:
         end = row["context_end"] if row["context_end"] is not None else row["span_end"]
         return row["content"][start:end]
 
+    def get_passage(self, claim_id: int):
+        """The claim's span with the source text it has to be read with
+        (:class:`~citefall.fidelity.Passage`): enclosing sentence, list
+        lead-in, headings, context window. None if there is no such claim."""
+        from .fidelity import passage
+
+        row = self.conn.execute(
+            "SELECT s.content, c.context_start, c.context_end, c.span_start, c.span_end "
+            "FROM claims c JOIN sources s ON c.source_id = s.id WHERE c.id = ?",
+            (claim_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        window = None if row["context_start"] is None or row["context_end"] is None else (
+            row["context_start"], row["context_end"])
+        return passage(row["content"], row["span_start"], row["span_end"], window)
+
     def claim_text(self, claim_id: int) -> Optional[str]:
         """The claim as a sentence: its proposition, or the triple when the
         claim predates propositions."""
@@ -1539,9 +1556,10 @@ class Store:
         row = self.get_claim(claim_id)
         if row is None:
             raise LookupError(f"no claim with id {claim_id}")
+        where = self.get_passage(claim_id)
         return check_fidelity(
             _fidelity_text(row["proposition"], row["predicate"], row["object"]),
-            self.get_span_text(claim_id) or "", self.get_context_text(claim_id) or "")
+            where.span, where.context, where.lead_in)
 
     # ---------- review queue ----------
 

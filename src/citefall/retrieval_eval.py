@@ -140,6 +140,8 @@ def _retriever(name: str, store: Store):
         "keyword": retrieval.KeywordRetriever,
         "fts": retrieval.FTSRetriever,
         "embedding": retrieval.EmbeddingRetriever,
+        "headings": retrieval.HeadingRetriever,
+        "default": retrieval.default_retriever,
         "hybrid": retrieval.hybrid_retriever,
     }[name](store)
 
@@ -152,7 +154,8 @@ def main(argv: list[str] | None = None) -> int:
     src.add_argument("--from-ground-truth", help="build a store from this ground_truth.json")
     ap.add_argument("--queries", required=True)
     ap.add_argument("--retriever", default="fts",
-                    help="comma-separated: keyword, fts, embedding, hybrid")
+                    help="comma-separated: default (what ask uses), keyword, fts, headings, "
+                         "embedding, hybrid")
     ap.add_argument("-k", type=int, default=10)
     ap.add_argument("--out", default=None)
     args = ap.parse_args(argv)

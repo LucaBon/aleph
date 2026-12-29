@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from .db import Store, check_confidence
+from .fidelity import passage
 from .llm import LLM, cost_usd
 from .log import log
 
@@ -105,6 +106,54 @@ def _locate_span(chunk: str, span: str, chunk_offset: int) -> Optional[tuple[int
             recovered_end=located[1],
         )
     return located
+
+
+_ELLIPSIS = re.compile(r"\s*(?:\[\s*(?:\.{3}|…)\s*\]|\(\s*(?:\.{3}|…)\s*\)|\.{3}|…)\s*")
+
+
+def _locate_joined_quote(text: str, quote: str, lo: int, hi: int) -> Optional[tuple[int, int]]:
+    """Offsets in ``text[lo:hi]`` for a quote that joins pieces of one
+    statement: a list's introduction and one of its items ("Members get: 3) a
+    discount"), or parts of a sentence ("Members get [...] a discount").
+
+    Every piece must be there verbatim and in order. The span is contiguous
+    and keeps whatever the quote skipped, which may reverse it ("Members are
+    [...] entitled" can hide a "not"): in a sentence it runs from the first
+    piece to the last, in a list from the start of the item. The introduction
+    must be quoted whole; it stays out of the span, and the fidelity checker
+    reads it from the :class:`~citefall.fidelity.Passage`."""
+    pieces = [p.strip() for p in _ELLIPSIS.split(quote) if p.strip()]
+    if len(pieces) == 1:  # a list's introduction, then the item
+        head, colon, tail = quote.rpartition(":\n")
+        pieces = [head.strip() + ":", tail.strip()] if colon else pieces
+    if len(pieces) < 2 or not re.search(r"\w", pieces[-1]):
+        return None
+
+    def verbatim(s: str) -> str:
+        return r"\s+".join(map(re.escape, s.split()))
+
+    for last in re.finditer(verbatim(pieces[-1]), text[lo:hi]):
+        p = passage(text, lo + last.start(), lo + last.end())
+        start, rest = p.sentence_start, pieces[:-1]
+        if p.lead_in:
+            intro = re.match(verbatim(p.lead_in) + r"\s*", rest[0])
+            if not intro:
+                continue
+            rest = [t for t in (rest[0][intro.end():], *rest[1:]) if t]
+        at, first = start, None
+        for piece in rest:
+            m = re.compile(verbatim(piece)).search(text, at, lo + last.start())
+            if m is None:
+                break
+            first, at = m.start() if first is None else first, m.end()
+        else:
+            span = (start if p.lead_in else first), lo + last.end()
+            if span[0] is None or span[0] < lo:
+                continue
+            log("span_joined_quote", level="debug", span_preview=quote[:80],
+                recovered_start=span[0], recovered_end=span[1])
+            return span
+    return None
 
 
 def _locate_span_whitespace_tolerant(
@@ -257,7 +306,9 @@ def ingest_file(store: Store, llm: LLM, path: Path, verbose: bool = False, extra
                     predicate=pred,
                 )
                 continue
-            located = _locate_span(chunk, span_text, chunk_offset)
+            located = (_locate_span(chunk, span_text, chunk_offset)
+                       or _locate_joined_quote(text, span_text, chunk_offset,
+                                               chunk_offset + len(chunk)))
             if located is None:
                 # claim couldn't be grounded in the source — refuse to store it
                 dropped += 1

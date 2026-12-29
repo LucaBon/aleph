@@ -373,6 +373,7 @@ def cmd_claim_get(args, store: Store) -> int:
         return 1
     span = store.get_span_text(args.claim_id) or ""
     src = store.get_source(row["source_id"])
+    where = store.get_passage(args.claim_id)
     _ok({
         "claim_id": row["id"],
         "source_id": row["source_id"],
@@ -390,6 +391,8 @@ def cmd_claim_get(args, store: Store) -> int:
         "context_start": row["context_start"],
         "context_end": row["context_end"],
         "context_text": store.get_context_text(args.claim_id),
+        "headings": where.headings,
+        "list_lead_in": where.lead_in,
     })
     return 0
 

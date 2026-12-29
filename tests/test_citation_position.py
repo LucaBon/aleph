@@ -22,7 +22,7 @@ class RecordingLLM:
         return self.answer
 
     def complete_json(self, system, user, max_tokens=4096):
-        span = next(s for s in SPANS if s in user.split("Sentence")[0])
+        span = user.split("---")[1].strip()  # co-cited spans come after it
         self.checked.append((SPANS.index(span) + 1, user))
         return {"verdict": "GROUNDED", "reason": "ok"}
 

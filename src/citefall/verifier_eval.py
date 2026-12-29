@@ -99,7 +99,8 @@ def score(pairs: list[dict], predictions: dict[str, VerifierResult]) -> dict:
 
 def _predictor(name: str, llm) -> Callable[[dict], VerifierResult]:
     if name == "baseline":
-        return lambda p: baseline_verdict(llm, p["sentence"], p["span"])
+        return lambda p: baseline_verdict(
+            llm, p["sentence"], p["span"], p.get("context", ""))
     if name == "layered":
         v = LayeredVerifier(llm, entailer=default_entailer())
     else:  # deterministic

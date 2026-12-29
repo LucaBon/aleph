@@ -72,6 +72,10 @@ Write the answer now."""
 SYNTHESIZE_V2_SYSTEM = """You answer a question using ONLY the provided claims and concepts.
 
 Rules:
+- Write the whole answer in the language of the question, whatever the
+  language of the claims and of these instructions. This also goes for
+  saying that the claims don't cover the question, and for the fixed
+  phrases below.
 - Every factual sentence must end with one or more citations.
   Claim citation: [claim:ID] or [claim:ID,ID]
   Concept citation: [concept:ID]
@@ -148,7 +152,7 @@ Concepts (ID, statement, inference_type, supporting claim IDs):
 Dispositions (pre-computed from the retrieved claims):
 {dispositions_block}
 
-Write the answer now."""
+Write the answer now, in the language of the question: {query}"""
 
 
 # --- VERIFY (claim-level, unchanged from v1) ---
@@ -168,6 +172,45 @@ VERIFY_USER_TEMPLATE = """Source span:
 {span}
 ---
 
+Sentence: {sentence}
+
+Verdict (JSON)."""
+
+
+# Used instead when the span isn't the whole evidence: it is a fragment of a
+# longer statement, or the sentence cites other claims too. A span that is a
+# whole statement and is cited alone keeps the prompt above, unchanged.
+VERIFY_WITH_CONTEXT_SYSTEM = """You are a verifier. Given a source span and a sentence that
+cites it, determine whether the sentence is supported.
+
+The span may come with:
+- the statement it is part of. It tells how to read the span: a list item
+  falls under what the line introducing the list says, a clause under the rest
+  of its sentence.
+- the other passages the same sentence cites.
+
+Check two things:
+1. Is every factual element of the sentence (who, what, how much, when, under
+   which condition) stated or clearly implied by the span, its statement and
+   the other cited passages, taken together? Each fact must go with what the
+   source says it about: a value the source gives for one case doesn't support
+   the sentence giving it for another.
+2. Does the span itself support some part of the sentence? The statement around
+   it may mention other cases. A sentence about those only is not supported by
+   this span.
+
+Reply in JSON: {"verdict": "GROUNDED" | "PARTIAL" | "UNGROUNDED", "reason": "one short sentence"}
+
+- GROUNDED: both are true.
+- PARTIAL: 2 is true, but the sentence adds or changes something.
+- UNGROUNDED: 2 is false, or the source contradicts the sentence."""
+
+
+VERIFY_WITH_CONTEXT_USER_TEMPLATE = """Source span:
+---
+{span}
+---
+{evidence}
 Sentence: {sentence}
 
 Verdict (JSON)."""
@@ -368,6 +411,76 @@ def _split_sentences(text: str) -> list[str]:
             out[-1] += " " + part
         else:
             out.append(part)
+    return out
+
+
+# A Markdown list item, and a line holding only citations.
+_LIST_LINE = re.compile(r"([ \t]*)(?:[-*+•–]|\d{1,3}[.)]|[a-zA-Z][.)])[ \t]+")
+_CITATIONS_LINE = re.compile(rf"^\s*(?:{CITE_RE.pattern}[\s.;,]*)+$")
+
+
+def _split_answer(text: str) -> list[tuple[str, list[int]]]:
+    """The sentences of an answer as they are to be verified. Prose splits as
+    in :func:`_split_sentences`. Each list item is a sentence of its own,
+    preceded by the line that introduces the list, without which it says
+    nothing ("- with premeditation"): so the introduction is checked with
+    every item, and an item only against its own citations.
+
+    Each sentence comes with the claims cited by its introduction. The
+    introduction is also a sentence itself when it has citations. An item with
+    no citation stays joined to the next one (the last to the previous), so
+    that it doesn't go unchecked."""
+    # 1. blocks: [indent or None for prose, marker, text]
+    blocks: list[list] = []
+    after_blank = False
+    for line in text.strip().splitlines():
+        marker = _LIST_LINE.match(line)
+        if marker:
+            blocks.append([len(marker[1]), marker[0].lstrip(), line[marker.end():]])
+        elif blocks and (blocks[-1][0] is None or not after_blank or not line.strip()
+                         or line[0].isspace() or _CITATIONS_LINE.match(line)):
+            blocks[-1][2] += "\n" + line
+        else:
+            blocks.append([None, "", line])
+        after_blank = not line.strip()
+
+    # 2. sentences
+    out: list[tuple[str, list[int]]] = []
+    leads: list[tuple[int, str, list[int]]] = []  # (indent, text, claims cited)
+    waiting = ""   # uncited items not yet joined to a cited one
+    for n, (indent, marker, body) in enumerate(blocks):
+        opens_list = n + 1 < len(blocks) and blocks[n + 1][0] is not None and (
+            indent is None or blocks[n + 1][0] > indent)
+        ends_list = n + 1 == len(blocks) or blocks[n + 1][0] is None
+        parts = _split_sentences(body)
+        if indent is None:
+            leads = []
+            out += [(p, []) for p in parts]
+        else:
+            leads = [x for x in leads if x[0] < indent]
+            intro = "\n".join(x[1] for x in leads)
+            claims = [c for x in leads for c in x[2]]
+            for i, part in enumerate(parts):
+                if i == 0:
+                    part = marker + part
+                if not _parse_citations(part):
+                    if opens_list and i == len(parts) - 1:
+                        break  # it introduces the items below it
+                    waiting += part + "\n"
+                    continue
+                out.append(("\n".join(t for t in (intro, waiting + part) if t), claims))
+                waiting = ""
+            if waiting and ends_list:
+                if out:
+                    out[-1] = (out[-1][0] + "\n" + waiting.strip(), out[-1][1])
+                waiting = ""
+        if opens_list and parts:
+            refs = _parse_citations(parts[-1])
+            lead = re.sub(rf"\s*{CITE_RE.pattern}", "", parts[-1]).strip()
+            # A cited full sentence before a list stands on its own.
+            if not refs or lead.endswith(":"):
+                leads.append((-1 if indent is None else indent, lead,
+                              [i for k, i in refs if k == "claim"]))
     return out
 
 
@@ -1064,7 +1177,8 @@ def query(
     )
 
     # split once: both verification and cache-key computation walk the sentences
-    sentences = _split_sentences(answer)
+    units = _split_answer(answer)
+    sentences = [sent for sent, _ in units]
     retrieved_ids = {r["id"] for r in claim_rows}
 
     # What can't be cited is rejected before, and regardless of, the verifier:
@@ -1082,7 +1196,7 @@ def query(
     # 6. verifier pass: for each cited ref in each sentence, check grounding
     citations: list[Citation] = []
     if verify or rejected:
-        for sent in sentences:
+        for sent, intro_claims in units:
             cited_refs = _parse_citations(sent)
             if not cited_refs or not (verify or rejected.keys() & set(cited_refs)):
                 continue
@@ -1096,12 +1210,12 @@ def query(
                 elif not verify:
                     continue
                 elif kind == "claim":
+                    others = [c for c in dict.fromkeys(sent_claim_ids + intro_claims)
+                              if c != cid and ("claim", c) not in rejected]
                     if verifier is not None:
-                        others = [c for k, c in cited_refs if k == "claim" and c != cid
-                                  and (k, c) not in rejected]
                         verdict_reason = _verify_layered(verifier, store, sent, cid, others)
                     else:
-                        verdict_reason = _verify_one(llm, store, sent, cid)
+                        verdict_reason = _verify_one(llm, store, sent, cid, others)
                 else:
                     verdict_reason = _verify_concept_citation(llm, store, sent, cid)
                 per_ref[(kind, cid)] = verdict_reason
@@ -1180,46 +1294,65 @@ def query(
 # Verification
 # ---------------------------------------------------------------------------
 
-def _verify_one(llm: LLM, store: Store, sentence: str, claim_id: int) -> tuple[str, str]:
-    """Verify a sentence against a single cited claim's span.
+def _co_cited_text(store: Store, claim_ids) -> list[str]:
+    """What the other claims cited by a sentence contribute as evidence: each
+    span, inside the statement it is part of."""
+    passages = [p for c in claim_ids if (p := store.get_passage(c)) is not None]
+    return [p.statement or p.span for p in passages]
+
+
+def _verify_one(
+    llm: LLM, store: Store, sentence: str, claim_id: int, co_cited: list[int] = (),
+) -> tuple[str, str]:
+    """Verify a sentence against one cited claim's span, read in the statement
+    it is part of and together with the other claims the sentence cites.
 
     Returns (verdict, reason). Verdict is one of GROUNDED | PARTIAL | UNGROUNDED
     | ERROR. ERROR means the verifier itself couldn't decide (parse/API failure),
     distinct from UNGROUNDED (the verifier decided the span does not support it).
     """
-    span = store.get_span_text(claim_id)
-    if span is None:
+    p = store.get_passage(claim_id)
+    if p is None:
         return "UNGROUNDED", "cited claim not found"
-    return _verify_span(llm, span, sentence, claim_id=claim_id)
+    return _verify_span(llm, p.span, sentence, statement=p.statement,
+                        co_cited=_co_cited_text(store, co_cited), claim_id=claim_id)
 
 
 def _verify_layered(
     verifier, store: Store, sentence: str, claim_id: int, co_cited: list[int] = (),
 ) -> tuple[str, str]:
-    """Verify with a LayeredVerifier, against the span and its context window.
+    """Verify with a LayeredVerifier, against the span and its context
+    (:class:`~citefall.fidelity.Passage`).
     A sentence citing several claims ("A is 5 and B is 7 [claim:1][claim:2]")
     is checked against the other cited spans too, so a fact from claim 2
     doesn't make claim 1's check reject the sentence."""
-    span = store.get_span_text(claim_id)
-    if span is None:
+    p = store.get_passage(claim_id)
+    if p is None:
         return "UNGROUNDED", "cited claim not found"
-    context = [store.get_context_text(claim_id) or ""]
-    context += [store.get_span_text(c) or "" for c in co_cited]
-    r = verifier.verify(sentence, span, "\n".join(t for t in context if t))
+    context = "\n".join([p.context, *_co_cited_text(store, co_cited)])
+    r = verifier.verify(sentence, p.span, context)
     return _LAYERED_TO_ASK[r.verdict], f"[{r.layer}] {r.reason}"
 
 
 def _verify_span(
-    llm: LLM, span: str, sentence: str, *, claim_id: Optional[int] = None,
+    llm: LLM, span: str, sentence: str, *, statement: str = "",
+    co_cited: list[str] = (), claim_id: Optional[int] = None,
 ) -> tuple[str, str]:
     """The LLM span check behind :func:`_verify_one`, on a raw span. Also the
     baseline the layered verifier is measured against."""
+    system, user = VERIFY_SYSTEM, VERIFY_USER_TEMPLATE.format(span=span, sentence=sentence)
+    evidence = ""
+    if statement:
+        evidence += f"\nThe statement the span is part of:\n---\n{statement}\n---\n"
+    if co_cited:
+        evidence += ("\nOther passages the sentence cites:\n---\n"
+                     + "\n---\n".join(co_cited) + "\n---\n")
+    if evidence:
+        system = VERIFY_WITH_CONTEXT_SYSTEM
+        user = VERIFY_WITH_CONTEXT_USER_TEMPLATE.format(
+            span=span, evidence=evidence, sentence=sentence)
     try:
-        result = llm.complete_json(
-            VERIFY_SYSTEM,
-            VERIFY_USER_TEMPLATE.format(span=span, sentence=sentence),
-            max_tokens=256,
-        )
+        result = llm.complete_json(system, user, max_tokens=256)
         verdict = str(result.get("verdict", "UNGROUNDED")).upper()
         if verdict not in {"GROUNDED", "PARTIAL", "UNGROUNDED"}:
             verdict = "UNGROUNDED"

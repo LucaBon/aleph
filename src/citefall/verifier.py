@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Optional, Protocol
 
 from .citations import CITE_RE
-from .fidelity import check_fidelity
+from .fidelity import check_fidelity, passage
 from .log import log
 
 SUPPORTED = "SUPPORTED"
@@ -210,12 +210,16 @@ class LayeredVerifier:
         return VerifierResult(verdict, "llm", reason, issues)
 
 
-def baseline_verdict(llm, sentence: str, span: str) -> VerifierResult:
-    """The verifier ``ask`` uses by default, on the three-way scale:
+def baseline_verdict(llm, sentence: str, span: str, context: str = "") -> VerifierResult:
+    """The verifier ``ask`` uses by default, on the three-way scale. As in
+    ``ask``, a span that is a fragment is read with the statement around it,
+    here as far as ``context`` shows it:
     GROUNDED -> SUPPORTED; PARTIAL / UNGROUNDED -> UNSUPPORTED; a failed
     call (ERROR) -> UNCERTAIN."""
     from .query import _verify_span
 
-    verdict, reason = _verify_span(llm, span, sentence)
+    at = context.find(span)
+    statement = passage(context, at, at + len(span)).statement if span and at >= 0 else ""
+    verdict, reason = _verify_span(llm, span, sentence, statement=statement)
     mapped = {"GROUNDED": SUPPORTED, "ERROR": UNCERTAIN}.get(verdict, UNSUPPORTED)
     return VerifierResult(mapped, "llm", reason)
