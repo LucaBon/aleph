@@ -24,7 +24,8 @@ from .llm import LLM
 from .log import log
 from .retrieval import Retriever, default_retriever
 from .verifier import (
-    HEADINGS_RULE, LIST_ITEM_RULE, CoCited, co_cited_text, headings_block, with_introduction,
+    HEADINGS_RULE, LIST_ITEM_RULE, CoCited, co_cited_text, headings_block, list_marker,
+    with_introduction,
 )
 
 # ---------------------------------------------------------------------------
@@ -460,18 +461,19 @@ def _split_sentences(text: str) -> list[str]:
     return out
 
 
-# A Markdown list item, and a line holding only citations.
-_LIST_LINE = re.compile(r"([ \t]*)(?:[-*+•–]|\d{1,3}[.)]|[a-zA-Z][.)])[ \t]+")
+# A line holding only citations.
 _CITATIONS_LINE = re.compile(rf"^\s*(?:{CITE_RE.pattern}[\s.;,]*)+$")
 
 
-@dataclass
+@dataclass(eq=False)
 class _Lead:
     """A line of an answer that introduces a list."""
     indent: int
+    marker: str                  # "" for prose
     text: str
     refs: list[tuple[str, int]]  # what it cites itself
     under: list["_Lead"]         # the lines introducing the lists it is in
+    said_in: Optional["_Unit"]   # the sentence it is already part of, if any
     units: list["_Unit"] = field(default_factory=list)  # the sentences in its list
 
 
@@ -499,13 +501,15 @@ def _split_answer(text: str) -> list[_Unit]:
     with those of all its items. If only one sentence follows it, the two are
     a single sentence instead: the evidence would be the same.
 
-    An item with no citation stays joined to the next one (the last to the
-    previous), so that it doesn't go unchecked."""
+    An item with no citation stays joined to the next one (the last of a list
+    to the previous), so that it doesn't go unchecked. It takes along the lines
+    introducing it that the other item isn't under."""
     # 1. blocks: [indent or None for prose, marker, text]
     blocks: list[list] = []
     after_blank = False
-    for line in text.strip().splitlines():
-        marker = _LIST_LINE.match(line)
+    lines = text.strip().splitlines()
+    for n, line in enumerate(lines):
+        marker = list_marker(line, lines[:n])
         if marker:
             blocks.append([len(marker[1]), marker[0].lstrip(), line[marker.end():]])
         elif blocks and (blocks[-1][0] is None or not after_blank or not line.strip()
@@ -518,11 +522,30 @@ def _split_answer(text: str) -> list[_Unit]:
     # 2. sentences, each with the leads it is under
     out: list[tuple[_Unit, list[_Lead]]] = []
     leads: list[_Lead] = []
-    waiting = ""   # uncited items not yet joined to a cited one
+    waiting: list[tuple[str, list[_Lead]]] = []  # uncited items to join to a cited one
+
+    def join_waiting(unit: _Unit, under: list[_Lead]) -> str:
+        """The waiting items as they read next to ``unit``, each below those of
+        its leads that ``unit`` is neither under nor states itself."""
+        written: list[str] = []
+        done: list[_Lead] = []
+        for part, above in waiting:
+            depth = 0
+            for x in above:
+                if x in under or x.said_in is unit:
+                    continue
+                if x not in done:
+                    done.append(x)
+                    written.append("  " * depth + x.marker + x.text)
+                    unit.evidence += x.refs
+                depth += bool(x.marker)
+            written.append("  " * depth + part)
+        waiting.clear()
+        return "\n".join(written)
+
     for n, (indent, marker, body) in enumerate(blocks):
-        opens_list = n + 1 < len(blocks) and blocks[n + 1][0] is not None and (
-            indent is None or blocks[n + 1][0] > indent)
-        ends_list = n + 1 == len(blocks) or blocks[n + 1][0] is None
+        below = blocks[n + 1][0] if n + 1 < len(blocks) else None  # None: no item
+        opens_list = below is not None and (indent is None or below > indent)
         parts = _split_sentences(body)
         if indent is None:
             leads = []
@@ -535,23 +558,29 @@ def _split_answer(text: str) -> list[_Unit]:
                 if not _parse_citations(part):
                     if opens_list and i == len(parts) - 1:
                         break  # it introduces the items below it
-                    waiting += part + "\n"
+                    waiting.append((part, leads))
                     continue
-                unit = _Unit(waiting + part)
+                unit = _Unit(part)
+                if waiting:
+                    unit.text = join_waiting(unit, leads) + "\n" + part
                 out.append((unit, leads))
                 for x in leads:
                     x.units.append(unit)
-                waiting = ""
-            if waiting and ends_list:
-                if out:
-                    out[-1][0].text += "\n" + waiting.strip()
-                waiting = ""
+            # the last items of a list: with the one before them, if it is in
+            # the same list or there is nothing left to join them to
+            if waiting and out and (below is None or below < indent and out[-1][1] == leads):
+                unit, under = out[-1]
+                unit.text += "\n" + join_waiting(unit, under)
+            elif below is None:
+                waiting.clear()
         if opens_list and parts:
             refs = _parse_citations(parts[-1])
             lead = re.sub(rf"\s*{CITE_RE.pattern}", "", parts[-1]).strip()
             # A cited full sentence before a list stands on its own.
             if not refs or lead.endswith(":"):
-                leads = [*leads, _Lead(-1 if indent is None else indent, lead, refs, leads)]
+                leads = [*leads, _Lead(
+                    -1 if indent is None else indent, marker, lead, refs, leads,
+                    out[-1][0] if indent is None or refs else None)]
 
     # 3. introductions: joined to an only sentence, or apart from several
     units: list[_Unit] = []
@@ -565,7 +594,7 @@ def _split_answer(text: str) -> list[_Unit]:
                     is_introduction=True))
         unit.introduction = "\n".join(x.text for x in above if len(x.units) > 1)
         unit.text = "\n".join([x.text for x in above if len(x.units) == 1] + [unit.text])
-        unit.evidence = [r for x in above for r in x.refs]
+        unit.evidence = [r for x in above for r in x.refs] + unit.evidence
         units.append(unit)
     return units
 

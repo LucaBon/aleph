@@ -50,6 +50,9 @@ def _rejects(issue: dict) -> bool:
 
 _CITATION = re.compile(rf"\s*{CITE_RE.pattern}")
 
+# A line opening with a list marker: its indentation, and the marker's number.
+_LIST_LINE = re.compile(r"([ \t]*)(?:[-*+•–]|\(?(\d{1,3})[.)]|\(?[a-zA-Z][.)])[ \t]+")
+
 
 @dataclass
 class VerifierResult:
@@ -189,6 +192,31 @@ def with_introduction(sentence: str, introduction: str) -> str:
     return f"{sentence}\n\nThe list it is in is introduced by:\n---\n{introduction}\n---"
 
 
+def list_marker(line: str, above: Sequence[str] = ()) -> Optional[re.Match]:
+    """The marker ``line`` opens with, if it is a list item (group 1 is its
+    indentation). ``above`` is the lines before it.
+
+    A number may be the text's own instead ("The fee is\\n90. Late returns"),
+    so, much as in Markdown, only 1 opens an item right below a line that
+    breaks off, unless the lines above are a numbered list already."""
+    m = _LIST_LINE.match(line)
+    if not m or m[2] in (None, "1"):
+        return m
+    for n, before in enumerate(map(str.strip, reversed(above))):
+        if not before or n == 0 and (before[-1] in ".:;!?*_]" or before[0] == "#"):
+            return m
+        if (other := _LIST_LINE.match(before)) and other[2]:
+            return m
+    return None if above else m
+
+
+def _strip_markers(text: str) -> str:
+    """``text`` without its list markers: their numbers state nothing."""
+    lines = text.splitlines()
+    return "\n".join(line[m.end():] if (m := list_marker(line, lines[:n])) else line
+                     for n, line in enumerate(lines))
+
+
 def _strip_citations(sentence: str) -> str:
     return _CITATION.sub("", sentence).strip()
 
@@ -225,14 +253,17 @@ class LayeredVerifier:
         may be about other items, so there it is only a hint for the LLM.
         ``introduces_list`` marks a sentence that introduces a list itself;
         the passages are then those its items cite."""
+        words = _strip_citations(_strip_markers(sentence))
         sentence = _strip_citations(sentence)
         whole = f"{introduction}\n{sentence}" if introduction else sentence
 
-        # 1. deterministic. Only a restatement of the whole span counts: any
+        # 1. deterministic. A list marker is no fact to check, but it stays in
+        # the comparison with the span: an item is not a restatement. Only a restatement of the whole span counts: any
         # fragment can drop what scopes it ("It is false that ...",
         # "Suppose ...").
         if _normalize(sentence) and _normalize(whole) == _normalize(span):
             return VerifierResult(SUPPORTED, "deterministic", "sentence restates the span")
+        whole = f"{_strip_markers(introduction)}\n{words}" if introduction else words
         evidence = "\n".join(t for t in [context, *(t for t, _ in co_cited)] if t)
         all_headings = [*headings, *(h for _, hs in co_cited for h in hs)]
         in_text = [i.to_dict() for i in check_fidelity(whole, span, evidence)]
@@ -243,7 +274,7 @@ class LayeredVerifier:
         rejecting = [i for i in issues if _rejects(i)]
         if introduction and rejecting:
             rejecting = [i.to_dict() for i in check_fidelity(
-                sentence, span, "\n".join([*all_headings, evidence])) if _rejects(i.to_dict())]
+                words, span, "\n".join([*all_headings, evidence])) if _rejects(i.to_dict())]
         if rejecting:
             return VerifierResult(
                 UNSUPPORTED, "deterministic",

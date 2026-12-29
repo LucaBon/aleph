@@ -297,6 +297,31 @@ def test_headings_find_only_live_claims(store, policy):
     ("Fees [claim:1]:\n- 15% if:\n  - late [claim:2]\n  - sent [claim:3]",
      [("Fees [claim:1]:", "", []), ("intro", "15% if:", "Fees:", [2, 3, 1]),
       ("- late [claim:2]", "Fees:\n15% if:", [1]), ("- sent [claim:3]", "Fees:\n15% if:", [1])]),
+    # uncited items take along what introduces them, wherever they are joined:
+    # to the next item of the outer list,
+    ("Fees:\n- 90% if:\n  - late\n- lost: 40% [claim:4]\n- sent: 15% [claim:3]",
+     [("intro", "Fees:", "", [4, 3]),
+      ("- 90% if:\n  - late\n- lost: 40% [claim:4]", "Fees:", []),
+      ("- sent: 15% [claim:3]", "Fees:", [])]),
+    # two levels up,
+    ("Fees:\n- 90%:\n  1. if:\n     - late\n     - sent\n- lost: 40% [claim:4]",
+     [("Fees:\n- 90%:\n  1. if:\n    - late\n    - sent\n- lost: 40% [claim:4]", "", [])]),
+    # to the one before, when nothing follows,
+    ("Fees:\n- lost: 40% [claim:4]\n- 90% if:\n  - late",
+     [("Fees:\n- lost: 40% [claim:4]\n- 90% if:\n  - late", "", [])]),
+    # with what the introduction cites as evidence,
+    ("Fees:\n- 15% [claim:2] if:\n  - late\n- lost: 40% [claim:4]\n- sent [claim:3]",
+     [("intro", "Fees:", "", [2, 4, 3]), ("- 15% [claim:2] if:", "Fees:", []),
+      ("- 15% if:\n  - late\n- lost: 40% [claim:4]", "Fees:", [2]),
+      ("- sent [claim:3]", "Fees:", [])]),
+    # but the last of an inner list to one it shares the introduction with
+    ("Fees:\n- 15% if:\n  - late [claim:2]\n  - sent\n- lost: 40% [claim:4]",
+     [("intro", "Fees:", "", [2, 4]), ("15% if:\n- late [claim:2]\n- sent", "Fees:", []),
+      ("- lost: 40% [claim:4]", "Fees:", [])]),
+    ("Fees [claim:1]:\n- late\n- sent", [("Fees [claim:1]:\n- late\n- sent", "", [])]),
+    # a number that a line break puts first is no marker
+    ("A fee applies [claim:1].\n\nThe fee is\n90) if late [claim:2]",
+     [("A fee applies [claim:1].", "", []), ("The fee is\n90) if late [claim:2]", "", [])]),
     # an uncited item is checked with a cited one, as when a list was one sentence
     ("Fees:\n- late\n- sent [claim:3]\n- lost",
      [("Fees:\n- late\n- sent [claim:3]\n- lost", "", [])]),
@@ -628,6 +653,37 @@ def test_layered_verifier_reads_the_introduction_and_rejects_the_rest(
 def test_layered_verifier_on_lists(store, policy, answer, verdicts):
     result = query(store, FakeLLM(answer), "refunds", verifier=LayeredVerifier(None))
     assert [c.verdict for c in result.citations] == verdicts
+
+
+@pytest.mark.parametrize("sentence,verdict", [
+    ("3. Late returns cost 15%.", "UNCERTAIN"),
+    ("(3) Late returns cost 15%.", "UNCERTAIN"),
+    ("Fees:\n3) Late returns cost 15%.", "UNCERTAIN"),
+    ("Fees\n1. late\n2. charged 15%", "UNCERTAIN"),
+    ("2) late [claim:2]\n7) charged 15%", "UNCERTAIN"),
+    # only the marker is ignored
+    ("3. Late returns cost 90%.", "UNSUPPORTED"),
+    ("3. 90% is charged on late returns.", "UNSUPPORTED"),
+    ("90% is charged on late returns.", "UNSUPPORTED"),
+    ("3 late returns cost 15%.", "UNSUPPORTED"),
+    ("2.5 late returns cost 15%.", "UNSUPPORTED"),
+    ("Late returns cost\n90. Then 15%.", "UNSUPPORTED"),
+    ("- late returns cost\n90) or 15%", "UNSUPPORTED"),
+])
+def test_a_list_marker_is_not_a_fact(sentence, verdict):
+    span = "Late returns are charged 15%."
+    assert LayeredVerifier(None).verify(sentence, span, span).verdict == verdict
+    # nor does it take part in the check after an introduction
+    assert LayeredVerifier(None).verify(
+        sentence, span, span, introduction="Fees of 40%:").verdict == verdict
+
+
+def test_a_wrong_amount_over_uncited_items_is_flagged(store, policy):
+    answer = "Fees:\n1. 90% if:\n   - late\n2. lost: 40% [claim:4]\n3. sent: 15% [claim:3]"
+    result = query(store, FakeLLM(answer), "refunds", verifier=LayeredVerifier(None))
+    assert [c.verdict for c in result.citations] == ["UNCERTAIN", "UNGROUNDED", "UNCERTAIN"]
+    result = query(store, Judge(answer, ("item", "90%")), "refunds")
+    assert [c.verdict for c in result.citations] == ["GROUNDED", "PARTIAL", "GROUNDED"]
 
 
 def test_layered_verifier_tells_the_llm_about_the_list(store, policy):
