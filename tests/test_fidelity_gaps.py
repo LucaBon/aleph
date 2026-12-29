@@ -13,7 +13,7 @@ from citefall.verifier import LayeredVerifier
 def _dropped(text, quote, claim):
     at = text.index(quote)
     p = passage(text, at, at + len(quote))
-    return [i.value for i in check_fidelity(claim, p.span, p.context, p.lead_in, p.around)
+    return [i.value for i in check_fidelity(claim, p.span, p.context, p.lead_in, p.outside_span)
             if i.direction == "dropped"]
 
 

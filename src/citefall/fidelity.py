@@ -194,7 +194,7 @@ class Passage:
     span_start: int = 0  # offset of ``span``
 
     @property
-    def around(self) -> tuple[str, str]:
+    def outside_span(self) -> tuple[str, str]:
         """``sentence`` before and after the span."""
         at = self.span_start - self.sentence_start
         return self.sentence[:at], self.sentence[at + len(self.span):]
