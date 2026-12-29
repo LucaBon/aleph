@@ -273,7 +273,7 @@ _UNITS = {
     "lb": "lb", "lbs": "lb", "pounds": "lb",
     "g": "g", "grams": "g", "mg": "mg",
     "ms": "ms", "milliseconds": "ms",
-    "s": "s", "sec": "s", "seconds": "s", "secondi": "s",
+    "s": "s", "sec": "s", "second": "s", "seconds": "s", "secondi": "s",
     "min": "min", "minutes": "min", "minuti": "min",
     "h": "h", "hours": "h", "ore": "h",
     "kwh": "kwh", "kw": "kw", "w": "w",
@@ -408,10 +408,12 @@ def _in_words(value: str, claim: str, at: re.Match, evidence: str,
               doubtful: list[NumberWord]) -> bool:
     """Is a number of the claim, written in digits at ``at``, one of the
     evidence's words that may not be numbers? Only if it goes with the same
-    noun: "2nd paragraph" or "paragraph 2" is "the second paragraph", "1 item"
+    noun, and an ordinal is no quantity ("2 days" isn't "the second day"):
+    "2nd paragraph" or "paragraph 2" is "the second paragraph", "1 item"
     is "one item"."""
+    quantity = _UNIT_AFTER_WORD.match(claim, at.end(1))
     for n in doubtful:
-        if str(n.value) != value:
+        if str(n.value) != value or n.ordinal and quantity:
             continue
         if n.ordinal:
             nouns = noun_of_list(evidence, n.start, n.end)
@@ -648,7 +650,7 @@ def check_fidelity(
                          and v not in ev_units for v in values)]
     for n in number_words(claim_rest):
         unit = _unit_after_word(claim_rest, n)
-        if not n.ordinal and (unit or not n.ambiguous):
+        if not (n.ordinal or n.or_ordinal) and (unit or not n.ambiguous):
             stated.append((n.written, {str(n.value)}, unit, "word" if _is_count(n, unit) else None))
     for raw, values, unit, direction in stated:
         found = set().union(*(ev_units.get(v, set()) for v in values))

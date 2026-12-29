@@ -11,6 +11,8 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from .keywords import extract_keywords
+
 # ---------- vocabulary ----------
 
 _IT_UNITS = "uno due tre quattro cinque sei sette otto nove".split()
@@ -103,6 +105,7 @@ class NumberWord:
     ordinal: bool = False
     ambiguous: bool = False    # usually not a number, and nothing here says it is
     beside_number: bool = False  # one end of a range or of a list of numbers
+    or_ordinal: bool = False   # "thirty" in "thirty-second": 30 seconds, or the 32nd
 
 
 def number_words(text: str) -> list[NumberWord]:
@@ -142,6 +145,9 @@ def number_words(text: str) -> list[NumberWord]:
         out.append(NumberWord(
             text[start:end], value, start, end, ordinal,
             first == last and words[first][2] in _AMBIGUOUS and not beside, beside))
+        if ordinal and last > first and words[last][2] == "second":
+            end = words[last - 1][1]
+            out.append(NumberWord(text[start:end], value - 2, start, end, or_ordinal=True))
     return out
 
 
@@ -230,13 +236,14 @@ def noun_of_list(text: str, start: int, end: int) -> set[str]:
     each side, past the rest of a list ("the second and third paragraph",
     "commi 2 e 4")."""
     out = set()
-    for tokens in (re.findall(r"[^\W_]+|[^\s\w]", text[end:end + 60]),
+    after = re.sub(r"^(?:st|nd|rd|th)\b", "", text[end:end + 60])  # "2nd paragraph"
+    for tokens in (re.findall(r"[^\W_]+|[^\s\w]", after),
                    re.findall(r"[^\W_]+|[^\s\w]", text[max(0, start - 60):start])[::-1]):
         for t in tokens:
             t = t.lower()
             if t in _LIST_WORDS or t.isdigit() or t in ",°ºª" or _ordinal(_plain(t)):
                 continue
-            if t[0].isalpha():
+            if extract_keywords(t):  # not an article: "the 32-second" / "the second"
                 out.add(t)
             break
     return out

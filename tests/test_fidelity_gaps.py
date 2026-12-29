@@ -157,6 +157,14 @@ def test_ordinals_and_words_that_may_not_be_numbers():
     ("Vale il comma 2.", "vale il secondo comma"),
     ("Valgono i commi 2 e 4.", "di cui al secondo e al quarto comma"),
     ("See the 2nd paragraph.", "see the second paragraph"),
+    # seconds, or an ordinal
+    ("The timeout is 30 seconds.", "There is a thirty-second timeout."),
+    ("The timeout is 20 seconds.", "Requests have a twenty second timeout."),
+    ("It lasts 60 seconds, then 90 seconds.", "a sixty-second or ninety second wait"),
+    ("The limit is 120 seconds.", "a one hundred twenty second limit"),
+    ("It has a thirty-second timeout.", "the timeout is 30 seconds"),
+    ("The 22nd amendment.", "the twenty-second amendment"),
+    ("The twenty-second amendment.", "the 22nd amendment"),
 ])
 def test_a_number_is_the_same_in_words_and_in_digits(sentence, span):
     assert [i for i in check_fidelity(sentence, span) if i.kind in ("number", "unit")] == []
@@ -176,6 +184,13 @@ def test_a_number_is_the_same_in_words_and_in_digits(sentence, span):
     ("Vale il comma 3.", "vale il secondo comma"),
     ("Vale il comma 2.", "secondo il comma 5"),            # "according to"
     ("It lasts twenty-four days.", "lasts 42 days"),
+    ("The timeout is 32 seconds.", "There is a thirty-second timeout."),
+    ("The 32-second timeout.", "the thirty-second timeout"),
+    ("A 32 second timeout.", "a thirty-second timeout"),
+    ("The 32-minute timeout.", "the thirty-second timeout"),
+    ("The timeout is 30 minutes.", "a thirty-second timeout"),
+    ("The limit is 122 seconds.", "a one hundred twenty second limit"),
+    ("Il termine è di 2 giorni.", "il secondo giorno"),  # an ordinal is no quantity
     ("It lasts 24 days.", "lasts twenty-four hours"),
 ])
 def test_a_wrong_number_is_rejected_in_words_too(sentence, span):
