@@ -37,14 +37,16 @@ UNCERTAIN = "UNCERTAIN"
 VERDICTS = (SUPPORTED, UNSUPPORTED, UNCERTAIN)
 
 # Fidelity issues that reject on their own. A number with the opposite sign is
-# only a hint: "fell 5%" is a faithful reading of "-5%". So are entity flags
+# only a hint: "fell 5%" is a faithful reading of "-5%". So is a small number in
+# words, which may be the writer's own count ("the two exceptions"). So are entity flags
 # and a dropped negation: a sentence may restate the positive half of a
 # negated span ("fixed at 50 items" from "fixed at 50 items and cannot be
 # configured"), and a capitalized opener isn't a fabricated name.
 def _rejects(issue: dict) -> bool:
     if issue["kind"] == "negation":
         return issue.get("direction") == "added"
-    return issue["kind"] in {"number", "date", "unit"} and issue.get("direction") != "sign"
+    return issue["kind"] in {"number", "date", "unit"} and issue.get("direction") not in {
+        "sign", "word"}
 
 _CITATION = re.compile(rf"\s*{CITE_RE.pattern}")
 
