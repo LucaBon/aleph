@@ -1,7 +1,8 @@
-"""Thin LLM adapter. Anthropic by default; replaceable.
+"""Thin LLM adapters: Anthropic by default, Gemini for ``gemini-*`` models.
 
 The interface is just two functions: `complete` (prose) and `complete_json` (structured).
-If you want OpenAI or a local model, rewrite this file only.
+If you want OpenAI or a local model, change this file only: callers get their
+adapter from :func:`make_llm`.
 
 A deterministic :class:`MockLLM` adapter (P2.1) is also provided here for
 tests and offline CI. It reads a fixtures file mapping
@@ -13,26 +14,54 @@ key.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import random
 import re
 import time
+import urllib.error
+import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
-from .errors import InvalidFixtures, MissingDependency
+from .errors import InvalidFixtures, LLMRequestFailed, MissingDependency
 from .log import log
 
 
 DEFAULT_MODEL = "claude-opus-4-7"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 def default_model() -> str:
-    """``$ALEPH_MODEL``, else :data:`DEFAULT_MODEL`. Read when asked, so that
-    importing aleph doesn't freeze the environment."""
-    return os.environ.get("ALEPH_MODEL") or DEFAULT_MODEL
+    """``$ALEPH_MODEL``, else :data:`DEFAULT_MODEL`, or
+    :data:`DEFAULT_GEMINI_MODEL` when only Gemini's key is set. Read when
+    asked, so that importing aleph doesn't freeze the environment."""
+    if os.environ.get("ALEPH_MODEL"):
+        return os.environ["ALEPH_MODEL"]
+    if os.environ.get("GEMINI_API_KEY") and not os.environ.get("ANTHROPIC_API_KEY"):
+        return DEFAULT_GEMINI_MODEL
+    return DEFAULT_MODEL
+
+
+def _is_gemini(model: str) -> bool:
+    return model.startswith("gemini-")
+
+
+def missing_api_key(model: Optional[str] = None) -> Optional[str]:
+    """What to tell the user if the key ``model`` needs isn't set, else None."""
+    if _is_gemini(model or default_model()):
+        return None if os.environ.get("GEMINI_API_KEY") else "GEMINI_API_KEY not set"
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        return None
+    return "ANTHROPIC_API_KEY not set (or set GEMINI_API_KEY and use a gemini-* model)"
+
+
+def make_llm(model: Optional[str] = None) -> "LLM | GeminiLLM":
+    """The adapter for ``model`` (default: :func:`default_model`)."""
+    model = model or default_model()
+    return GeminiLLM(model=model) if _is_gemini(model) else LLM(model=model)
 
 
 # First-party API list prices, USD per million tokens: (input, output).
@@ -56,6 +85,10 @@ PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
     "claude-sonnet-5": (2.0, 10.0),
     "claude-sonnet-4-6": (3.0, 15.0),
     "claude-haiku-4-5": (1.0, 5.0),
+    # https://ai.google.dev/gemini-api/docs/pricing, paid tier, 2026-12-28.
+    # Output includes thinking tokens. gemini-3.6-flash and 3.8-flash are left
+    # out: their price doubles on 2027-01-01.
+    "gemini-3.5-flash-lite": (0.3, 2.5),
 }
 
 # Price of a cache read, as a multiple of the input price.
@@ -111,7 +144,71 @@ def cost_usd(model: str, usage: Usage) -> Optional[float]:
     ) / 1_000_000
 
 
-class LLM:
+class _Adapter:
+    """What the adapters share: retries, usage, and JSON on top of ``complete``.
+
+    A subclass sets ``_retryable``, the exceptions worth another attempt."""
+
+    _retryable: tuple = ()
+
+    def __init__(self, model: str, max_attempts: Optional[int], backoff_base: Optional[float]):
+        self.model = model
+        if max_attempts is None:
+            max_attempts = int(os.environ.get("ALEPH_LLM_MAX_ATTEMPTS", "3"))
+        if backoff_base is None:
+            backoff_base = float(os.environ.get("ALEPH_LLM_BACKOFF_BASE", "0.5"))
+        self.max_attempts = max(1, max_attempts)
+        self.backoff_base = backoff_base
+        self.usage = Usage()
+
+    def _with_retries(self, call):
+        """``call()``, retried with exponential backoff on ``_retryable``.
+        Other errors (4xx, validation) bubble up immediately."""
+        for attempt in range(self.max_attempts):
+            try:
+                return call()
+            except self._retryable as e:
+                if attempt == self.max_attempts - 1 or getattr(e, "give_up", False):
+                    log(
+                        "llm_retry_exhausted",
+                        level="error",
+                        attempts=attempt + 1,
+                        error=type(e).__name__,
+                    )
+                    raise
+                delay = self.backoff_base * (2 ** attempt) + random.uniform(0, 0.25)
+                # The API may say when to come back; retrying sooner is wasted.
+                delay = max(delay, getattr(e, "retry_after", None) or 0)
+                log(
+                    "llm_retry",
+                    level="warning",
+                    attempt=attempt + 1,
+                    max_attempts=self.max_attempts,
+                    error=type(e).__name__,
+                    delay_s=round(delay, 3),
+                )
+                time.sleep(delay)
+
+    def complete(self, system: str, user: str, max_tokens: int = 2048) -> str:
+        raise NotImplementedError
+
+    def complete_json(self, system: str, user: str, max_tokens: int = 4096) -> list | dict:
+        """Ask for JSON; strip fences; parse. Retries once on parse failure."""
+        raw = self.complete(system + "\n\nReturn ONLY valid JSON. No prose, no markdown fences.",
+                            user, max_tokens=max_tokens)
+        try:
+            return _parse_json(raw)
+        except ValueError:
+            # one retry with a sharper nudge
+            fix_prompt = (
+                f"The previous response was not valid JSON. Here it is:\n\n{raw}\n\n"
+                "Re-emit as strict JSON only, with no other text."
+            )
+            raw2 = self.complete(system, fix_prompt, max_tokens=max_tokens)
+            return _parse_json(raw2)
+
+
+class LLM(_Adapter):
     """Anthropic adapter. Needs the ``anthropic`` package, imported only here.
 
     Transport failures, timeouts, 429s and 5xx are retried ``max_attempts``
@@ -139,61 +236,25 @@ class LLM:
         )
         self.client = anthropic.Anthropic(
             api_key=api_key or os.environ.get("ANTHROPIC_API_KEY"))
-        self.model = model or default_model()
-        if max_attempts is None:
-            max_attempts = int(os.environ.get("ALEPH_LLM_MAX_ATTEMPTS", "3"))
-        if backoff_base is None:
-            backoff_base = float(os.environ.get("ALEPH_LLM_BACKOFF_BASE", "0.5"))
-        self.max_attempts = max(1, max_attempts)
-        self.backoff_base = backoff_base
-        self.usage = Usage()
+        super().__init__(model or os.environ.get("ALEPH_MODEL") or DEFAULT_MODEL,
+                         max_attempts, backoff_base)
 
     def _create(self, system: str, user: str, max_tokens: int):
-        """Call messages.create with exponential-backoff retry on transient errors.
-
-        Retries: transport failures, timeouts, 429s, and 5xx responses. Other
-        errors (4xx, validation) bubble up immediately.
-        """
-        last_err: Optional[Exception] = None
-        for attempt in range(self.max_attempts):
-            try:
-                resp = self.client.messages.create(
-                    model=self.model,
-                    max_tokens=max_tokens,
-                    system=system,
-                    messages=[{"role": "user", "content": user}],
-                )
-                u = getattr(resp, "usage", None)
-                if u is not None:
-                    self.usage.add(**{
-                        k: getattr(u, k, 0)
-                        for k in ("input_tokens", "output_tokens",
-                                  "cache_creation_input_tokens",
-                                  "cache_read_input_tokens")
-                    })
-                return resp
-            except self._retryable as e:
-                last_err = e
-                if attempt == self.max_attempts - 1:
-                    log(
-                        "llm_retry_exhausted",
-                        level="error",
-                        attempts=self.max_attempts,
-                        error=type(e).__name__,
-                    )
-                    raise
-                delay = self.backoff_base * (2 ** attempt) + random.uniform(0, 0.25)
-                log(
-                    "llm_retry",
-                    level="warning",
-                    attempt=attempt + 1,
-                    max_attempts=self.max_attempts,
-                    error=type(e).__name__,
-                    delay_s=round(delay, 3),
-                )
-                time.sleep(delay)
-        # unreachable: the loop either returns or raises on the final attempt
-        raise last_err  # type: ignore[misc]
+        resp = self._with_retries(lambda: self.client.messages.create(
+            model=self.model,
+            max_tokens=max_tokens,
+            system=system,
+            messages=[{"role": "user", "content": user}],
+        ))
+        u = getattr(resp, "usage", None)
+        if u is not None:
+            self.usage.add(**{
+                k: getattr(u, k, 0)
+                for k in ("input_tokens", "output_tokens",
+                          "cache_creation_input_tokens",
+                          "cache_read_input_tokens")
+            })
+        return resp
 
     def complete(self, system: str, user: str, max_tokens: int = 2048) -> str:
         resp = self._create(system, user, max_tokens)
@@ -204,20 +265,108 @@ class LLM:
                 parts.append(block.text)
         return "".join(parts).strip()
 
-    def complete_json(self, system: str, user: str, max_tokens: int = 4096) -> list | dict:
-        """Ask for JSON; strip fences; parse. Retries once on parse failure."""
-        raw = self.complete(system + "\n\nReturn ONLY valid JSON. No prose, no markdown fences.",
-                            user, max_tokens=max_tokens)
+
+class GeminiLLM(_Adapter):
+    """Gemini adapter, on the API's OpenAI-compatible endpoint. Needs only the
+    standard library and ``GEMINI_API_KEY``.
+
+    Retries like :class:`LLM`, but when Gemini says how long to wait (the free
+    tier allows few requests a minute) waits that long. A request that fails for good, or that Gemini
+    declines to answer, raises :class:`LLMRequestFailed`.
+    """
+
+    URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    TIMEOUT_S = 120
+    # Gemini counts its thinking in max_tokens, callers count only the answer:
+    # without room for both, a 256-token verdict comes back cut or empty.
+    THINKING_TOKENS = 8192
+
+    def __init__(
+        self,
+        model: Optional[str] = None,
+        api_key: Optional[str] = None,
+        max_attempts: Optional[int] = None,
+        backoff_base: Optional[float] = None,
+    ):
+        super().__init__(model or DEFAULT_GEMINI_MODEL, max_attempts, backoff_base)
+        self._retryable = (_TransientError,)
+        self._api_key = api_key or os.environ.get("GEMINI_API_KEY") or ""
+
+    def _post(self, body: dict) -> dict:
+        """One HTTP request. Tests replace this."""
+        req = urllib.request.Request(
+            self.URL, data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {self._api_key}"})
         try:
-            return _parse_json(raw)
-        except ValueError:
-            # one retry with a sharper nudge
-            fix_prompt = (
-                f"The previous response was not valid JSON. Here it is:\n\n{raw}\n\n"
-                "Re-emit as strict JSON only, with no other text."
-            )
-            raw2 = self.complete(system, fix_prompt, max_tokens=max_tokens)
-            return _parse_json(raw2)
+            with urllib.request.urlopen(req, timeout=self.TIMEOUT_S) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as e:
+            detail = _gemini_error(e.read())
+            # The first line says what happened; quota errors add links and metrics.
+            message = f"Gemini API error {e.code}: {detail.strip().splitlines()[0] if detail.strip() else ''}"
+            if e.code == 429 or e.code >= 500:
+                raise _TransientError(message, _retry_after(detail)) from e
+            raise LLMRequestFailed(message) from e
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            raise _TransientError(f"Gemini API unreachable: {e}") from e
+
+    def complete(self, system: str, user: str, max_tokens: int = 2048) -> str:
+        resp = self._with_retries(lambda: self._post({
+            "model": self.model,
+            "max_tokens": max_tokens + self.THINKING_TOKENS,
+            "messages": [{"role": "system", "content": system},
+                         {"role": "user", "content": user}],
+        }))
+        u = resp.get("usage") or {}
+        prompt = u.get("prompt_tokens") or 0
+        cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+        self.usage.add(
+            input_tokens=prompt - cached,
+            cache_read_input_tokens=cached,
+            # completion_tokens leaves out the thinking, which is billed as output
+            output_tokens=max((u.get("total_tokens") or 0) - prompt,
+                              u.get("completion_tokens") or 0))
+        choice = (resp.get("choices") or [{}])[0]
+        text = ((choice.get("message") or {}).get("content") or "").strip()
+        reason = choice.get("finish_reason")
+        if not text:
+            raise LLMRequestFailed(f"Gemini returned no text (finish reason: {reason})")
+        if reason != "stop":
+            log("llm_incomplete", level="warning", model=self.model, finish_reason=reason)
+        return text
+
+
+class _TransientError(LLMRequestFailed):
+    """Worth another attempt: no connection, timeout, 429 or 5xx."""
+
+    # A per-minute quota frees up within this; a daily one doesn't.
+    MAX_WAIT_S = 65
+
+    def __init__(self, message: str, retry_after: Optional[float] = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+        self.give_up = retry_after is not None and retry_after > self.MAX_WAIT_S
+
+
+def _retry_after(message: str) -> Optional[float]:
+    """Seconds to wait, from "Please retry in 37.08s" (or "1h2m3s", "250ms")."""
+    m = re.search(r"retry in ((?:\d+(?:\.\d+)?(?:ms|h|m|s))+)", message)
+    if not m:
+        return None
+    unit = {"h": 3600, "m": 60, "s": 1, "ms": 0.001}
+    return sum(float(n) * unit[u]
+               for n, u in re.findall(r"(\d+(?:\.\d+)?)(ms|h|m|s)", m.group(1)))
+
+
+def _gemini_error(body: bytes) -> str:
+    """The message in an error body, which is an object or a list of one."""
+    text = body.decode("utf-8", "replace")
+    try:
+        data = json.loads(text)
+        return (data[0] if isinstance(data, list) else data)["error"]["message"]
+    except (ValueError, LookupError, TypeError):
+        return text[:300]
 
 
 def _parse_json(text: str) -> list | dict:
@@ -387,10 +536,10 @@ class MockLLM:
         )
 
 
-def from_env(model: Optional[str] = None) -> "LLM | MockLLM":
+def from_env(model: Optional[str] = None) -> "LLM | GeminiLLM | MockLLM":
     """Construct an LLM from environment: honours ``ALEPH_LLM_FIXTURES`` so
     that setting it swaps in the MockLLM transparently for every caller."""
     fixtures = os.environ.get("ALEPH_LLM_FIXTURES")
     if fixtures:
         return MockLLM(fixtures)
-    return LLM(model=model or DEFAULT_MODEL)
+    return make_llm(model)

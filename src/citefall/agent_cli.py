@@ -2,7 +2,7 @@
 
 These commands are meant to be invoked by Claude Code (or any agent). The agent
 does the reading, reasoning, and writing; these commands just persist and
-retrieve. No ANTHROPIC_API_KEY needed.
+retrieve. No API key needed, except for the few that call an LLM.
 
 Every command emits a single JSON object on stdout with the envelope:
   success: {"ok": true,  "data":  {...}}
@@ -1099,8 +1099,8 @@ def cmd_stats(args, store: Store) -> int:
 def _get_llm_for_agent(args):
     """Construct an LLM instance for agent commands that need one.
 
-    Returns ``(llm, error_code)`` — if ``error_code`` is not None, emit
-    ``_err`` and return. Honours ``--mock-llm`` and ``ALEPH_LLM_FIXTURES``
+    Returns ``(llm, error)`` — if ``error`` is not None, it says which key
+    is missing: emit ``_err`` and return. Honours ``--mock-llm`` and ``ALEPH_LLM_FIXTURES``
     so agent-mode LLM commands (concept-derive, concept-validate,
     concept-rebuild, contradiction-scan, claim-condition-extract) can run
     offline in CI against canned fixtures (P2.1).
@@ -1112,10 +1112,12 @@ def _get_llm_for_agent(args):
     if fixtures:
         from .llm import MockLLM
         return MockLLM(fixtures), None
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        return None, 2
-    from .llm import LLM
-    return LLM(model=getattr(args, "model", None)), None
+    from .llm import make_llm, missing_api_key
+    model = getattr(args, "model", None)
+    no_key = missing_api_key(model)
+    if no_key:
+        return None, no_key
+    return make_llm(model), None
 
 
 def cmd_concept_add(args, store: Store) -> int:
@@ -1170,7 +1172,7 @@ def cmd_concept_add(args, store: Store) -> int:
     if not args.skip_validation:
         llm, err = _get_llm_for_agent(args)
         if err is not None:
-            _err("missing_api_key", "ANTHROPIC_API_KEY not set")
+            _err("missing_api_key", err)
             return 2
 
     concept_id = store.add_concept(
@@ -1216,7 +1218,7 @@ def cmd_concept_derive(args, store: Store) -> int:
     """Derive concepts from claims about a subject (LLM-calling)."""
     llm, err = _get_llm_for_agent(args)
     if err is not None:
-        _err("missing_api_key", "ANTHROPIC_API_KEY not set")
+        _err("missing_api_key", err)
         return 2
 
     claim_ids = None
@@ -1376,7 +1378,7 @@ def cmd_concept_validate(args, store: Store) -> int:
 
     llm, err = _get_llm_for_agent(args)
     if err is not None:
-        _err("missing_api_key", "ANTHROPIC_API_KEY not set")
+        _err("missing_api_key", err)
         return 2
 
     from .concepts import validate_concept
@@ -1412,7 +1414,7 @@ def cmd_concept_rebuild(args, store: Store) -> int:
 
     llm, err = _get_llm_for_agent(args)
     if err is not None:
-        _err("missing_api_key", "ANTHROPIC_API_KEY not set")
+        _err("missing_api_key", err)
         return 2
 
     from .concepts import rebuild_concept
@@ -1466,7 +1468,7 @@ def cmd_contradiction_scan(args, store: Store) -> int:
     """Scan for contradictions (LLM-calling)."""
     llm, err = _get_llm_for_agent(args)
     if err is not None:
-        _err("missing_api_key", "ANTHROPIC_API_KEY not set")
+        _err("missing_api_key", err)
         return 2
 
     from .contradictions import detect_all
@@ -1848,7 +1850,7 @@ def cmd_claim_condition_extract(args, store: Store) -> int:
     """Infer conditions for a claim (LLM-calling)."""
     llm, err = _get_llm_for_agent(args)
     if err is not None:
-        _err("missing_api_key", "ANTHROPIC_API_KEY not set")
+        _err("missing_api_key", err)
         return 2
     if not store.get_claim(args.claim_id):
         _err("claim_not_found",
@@ -2327,7 +2329,7 @@ def cmd_predicate_sense_extract(args, store: Store) -> int:
     llm, err = _get_llm_for_agent(args)
     if err is not None:
         _err("missing_api_key",
-             "ANTHROPIC_API_KEY not set; use --mock-llm or ALEPH_LLM_FIXTURES")
+             f"{err}; use --mock-llm or ALEPH_LLM_FIXTURES")
         return 1
     if llm is None:
         return 1

@@ -196,6 +196,15 @@ aleph ask "how long do Tesla batteries actually last?"
 aleph lint --resolve-by-recency
 ```
 
+Gemini works too, with no extra package. Set `GEMINI_API_KEY`; if `ANTHROPIC_API_KEY` is also set, choose Gemini with `--model` or `ALEPH_MODEL`:
+
+```bash
+export GEMINI_API_KEY=...
+aleph --model gemini-3.5-flash-lite ask "how long do Tesla batteries actually last?"
+```
+
+On Gemini's free tier `aleph` waits when the per-minute limit is reached, so answers with many citations can take minutes. Check Google's terms before sending private documents: free-tier data may be used to improve its products.
+
 ## Verification
 
 No API key needed:
@@ -212,7 +221,7 @@ The verifier eval ([benchmark/verifier_eval/](https://github.com/LucaBon/aleph/t
 
 ## Commands
 
-**Agent-mode** (no API key, JSON in/out — what Claude Code calls). A handful are LLM-calling and do need `ANTHROPIC_API_KEY`; those are marked `(LLM)`.
+**Agent-mode** (no API key, JSON in/out — what Claude Code calls). A handful are LLM-calling and do need `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`; those are marked `(LLM)`.
 
 ```
 # sources
@@ -307,7 +316,7 @@ cache-clear
 stats-json
 ```
 
-**API-mode** (requires `ANTHROPIC_API_KEY` *or* `--mock-llm PATH`):
+**API-mode** (requires `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` *or* `--mock-llm PATH`):
 
 ```
 aleph ingest PATH [PATH ...] [--extract-conditions]

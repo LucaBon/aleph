@@ -13,7 +13,7 @@ from .db import Store
 from .errors import CitefallError
 from .ingest import ingest_paths
 from .lint import lint as lint_cmd, resolve_by_source_date
-from .llm import LLM, MockLLM, default_model
+from .llm import MockLLM, default_model, make_llm, missing_api_key
 from .log import configure_cli_logging
 from .query import parse_context, query as query_cmd
 
@@ -21,7 +21,7 @@ from .query import parse_context, query as query_cmd
 # subcommands that need an LLM (API mode). Everything else is agent-mode and
 # needs no API key. When the user supplies --mock-llm or sets
 # ALEPH_LLM_FIXTURES, these still route through the same paths but use the
-# deterministic MockLLM adapter instead, so an ANTHROPIC_API_KEY is not
+# deterministic MockLLM adapter instead, so no API key is
 # required.
 LLM_COMMANDS = {"ingest", "ask", "lint", "concept-derive", "concept-rebuild", "concept-validate", "contradiction-scan", "claim-condition-extract", "predicate-sense-extract"}
 
@@ -52,7 +52,7 @@ def _llm(args):
     )
     if fixtures:
         return MockLLM(fixtures)
-    return LLM(model=getattr(args, "model", None))
+    return make_llm(getattr(args, "model", None))
 
 
 def cmd_ingest(args) -> int:
@@ -470,12 +470,10 @@ def main(argv: list[str] | None = None) -> int:
     mock_fixtures = getattr(args, "mock_llm", None) or os.environ.get(
         "ALEPH_LLM_FIXTURES"
     )
-    if (
-        args.cmd in LLM_COMMANDS
-        and not mock_fixtures
-        and not os.environ.get("ANTHROPIC_API_KEY")
-    ):
-        print("error: ANTHROPIC_API_KEY not set "
+    no_key = (missing_api_key(getattr(args, "model", None))
+              if args.cmd in LLM_COMMANDS and not mock_fixtures else None)
+    if no_key:
+        print(f"error: {no_key} "
               "(this command runs the LLM directly; use the agent-mode commands instead, "
               "or pass --mock-llm PATH / set ALEPH_LLM_FIXTURES for offline mode)",
               file=sys.stderr)
