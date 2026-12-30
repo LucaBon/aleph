@@ -6,10 +6,10 @@ verifier, contradiction detection, resolution — wires together correctly.
 from pathlib import Path
 import tempfile
 
-from aleph.db import Store
-from aleph.ingest import ingest_file
-from aleph.query import query
-from aleph.lint import lint, resolve_by_recency
+from citefall.db import Store
+from citefall.ingest import ingest_file
+from citefall.query import query
+from citefall.lint import lint, resolve_by_recency
 
 
 class FakeLLM:
@@ -165,6 +165,7 @@ def main():
         print("=" * 60)
         print("ALL STEPS PASSED  (LLM calls: {})".format(fake.calls))
         print("=" * 60)
+        store.close()
 
 
 class Tier1FakeLLM:
@@ -241,7 +242,7 @@ class Tier1FakeLLM:
 
 def tier1_regression():
     """Assert the Tier 1 correctness fixes work end-to-end."""
-    from aleph.query import query as run_query
+    from citefall.query import query as run_query
     print()
     print("=" * 60)
     print("TIER 1 REGRESSION CHECKS")
@@ -253,7 +254,8 @@ def tier1_regression():
         # source has single spaces; extraction will return a span with '\n'
         src.write_text(
             "NCA cells have energy density of 260 Wh/kg and cycle counts "
-            "of roughly 1,500 for NCA chemistries.\n"
+            "of roughly 1,500 for NCA chemistries.\n",
+            encoding="utf-8",
         )
         store = Store(Path(d) / "t1.db")
 
@@ -347,6 +349,7 @@ def tier1_regression():
 
         # --- Tier 1.5 + 1.6 smoke: annotator handles the new verdict set and split merge works ---
         # (already exercised above via the multi-citation verification path)
+        store.close()
 
     # --- Tier 4.5: ingest returns per-drop diagnostics ---
     class _DropFake:
@@ -369,7 +372,7 @@ def tier1_regression():
 
     with tempfile.TemporaryDirectory() as d:
         src = Path(d) / "src.md"
-        src.write_text("The red fox jumps over the lazy dog.\n")
+        src.write_text("The red fox jumps over the lazy dog.\n", encoding="utf-8")
         store = Store(Path(d) / "drop.db")
         result = ingest_file(store, _DropFake(), src)
         assert "dropped" in result, f"Tier 4.5 broken: no 'dropped' key: {result}"
@@ -383,6 +386,7 @@ def tier1_regression():
                      if d["reason"] == "span_not_in_source"][0]
         assert span_drop["subject"] == "ghost", span_drop
         assert "not in the source" in span_drop["span_preview"], span_drop
+        store.close()
     print("  Tier 4.5 OK: ingest returns per-drop reason + claim context")
 
     print("  ALL TIER 1 ASSERTIONS PASSED")
@@ -412,7 +416,7 @@ def tier2_regression():
     except ImportError:
         import httpx
     from anthropic import APITimeoutError
-    from aleph.llm import LLM
+    from citefall.llm import LLM
 
     llm = LLM(model="test", api_key="dummy", max_attempts=3, backoff_base=0.001)
 
@@ -470,8 +474,8 @@ def tier23_regression():
     """Tier 2.3: structured JSONL logging at decision points."""
     import logging
     import json as _json
-    from aleph.log import set_level
-    from aleph.ingest import _locate_span
+    from citefall.log import set_level
+    from citefall.ingest import _locate_span
 
     print()
     print("=" * 60)
@@ -488,7 +492,7 @@ def tier23_regression():
             except Exception:
                 pass
 
-    aleph_logger = logging.getLogger("aleph")
+    aleph_logger = logging.getLogger("citefall")
     cap = _Cap()
     aleph_logger.addHandler(cap)
 
@@ -529,10 +533,10 @@ def tier23_regression():
 
 def tier3_regression():
     """Tier 3: retrieval — Retriever protocol, FTS5, inline span fetch."""
-    from aleph.retrieval import (
+    from citefall.retrieval import (
         Retriever, KeywordRetriever, FTSRetriever, default_retriever,
     )
-    from aleph.query import query as run_query
+    from citefall.query import query as run_query
 
     print()
     print("=" * 60)
@@ -547,14 +551,15 @@ def tier3_regression():
         src.write_text(
             "Lithium ion cells store energy.\n"
             "Tesla makes a million cars a year.\n"
-            "LFP cells cycle 3000 times.\n"
+            "LFP cells cycle 3000 times.\n",
+            encoding="utf-8",
         )
         store = Store(Path(d) / "t3.db")
         assert store.fts_enabled, (
             "Tier 3.2 broken: FTS5 not enabled on a fresh store "
             "(SQLite lacks FTS5?)"
         )
-        sid = store.add_source(str(src), src.read_text())
+        sid = store.add_source(str(src), src.read_text(encoding="utf-8"))
         # subject/predicate/object deliberately contain "ion" inside words
         c_lithium = store.add_claim(
             sid, "lithium ion", "store", "energy",
@@ -562,11 +567,11 @@ def tier3_regression():
         )
         c_million = store.add_claim(
             sid, "tesla", "makes", "a million cars a year",
-            32, 75, 0.9,
+            32, 66, 0.9,
         )
         c_lfp = store.add_claim(
             sid, "lfp cell", "cycle", "3000 times",
-            76, 105, 0.9,
+            67, 94, 0.9,
         )
 
         # --- Tier 3.3: search_claims returns span_text inline ---
@@ -634,12 +639,13 @@ def tier3_regression():
         )
         print("  Tier 3.1 OK: custom Retriever plugs into query() cleanly")
 
-        # --- default_retriever picks FTS when available ---
-        default = default_retriever(store)
-        assert isinstance(default, FTSRetriever), (
-            f"Tier 3.1 broken: default_retriever should be FTS, got {type(default).__name__}"
+        # --- default_retriever picks FTS when available, fused with headings ---
+        default = [type(r).__name__ for r in default_retriever(store).retrievers]
+        assert default == ["FTSRetriever", "HeadingRetriever"], (
+            f"Tier 3.1 broken: default_retriever should be FTS + headings, got {default}"
         )
-        print("  Tier 3.1 OK: default_retriever returns FTSRetriever when fts_enabled")
+        print("  Tier 3.1 OK: default_retriever fuses FTS and headings when fts_enabled")
+        store.close()
 
     print("  ALL TIER 3 ASSERTIONS PASSED")
 
@@ -818,7 +824,7 @@ def phase0_schema_regression():
         assert store.stats()["cached_views"] == 1
 
         # retract_source: claims -> retracted, concepts -> stale, cache invalidated
-        n_retracted = store.retract_source(src_id)
+        n_retracted = store.retract_source(src_id, "test")
         assert n_retracted >= 2, f"expected >=2 retracted claims, got {n_retracted}"
         # check claim statuses
         claim1 = store.get_claim(c1)
@@ -1026,8 +1032,8 @@ def tier4_concepts_regression():
     def run_cmd(args_list):
         """Run aleph CLI command and return parsed JSON output."""
         result = subprocess.run(
-            [sys.executable, "-m", "aleph"] + args_list,
-            capture_output=True, text=True,
+            [sys.executable, "-m", "citefall.cli"] + args_list,
+            capture_output=True, text=True, encoding="utf-8",
         )
         if result.stdout.strip():
             return _json.loads(result.stdout.strip())
@@ -1074,7 +1080,7 @@ def tier4_concepts_regression():
 
         # ---- T4.1: concept-add happy path ----
         # Statement that IS grounded by the claims' spans
-        from aleph.concepts import validate_concept, derive_concepts, rebuild_concept, invalidate_concept
+        from citefall.concepts import validate_concept, derive_concepts, rebuild_concept, invalidate_concept
 
         concept_id = store.add_concept(
             subject="tesla model s pack",
@@ -1123,7 +1129,7 @@ def tier4_concepts_regression():
             confidence = 0.7
             skip_validation = True
             model = None
-        from aleph.agent_cli import cmd_concept_add
+        from citefall.agent_cli import cmd_concept_add
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc = cmd_concept_add(_FakeArgs(), store)
@@ -1252,10 +1258,10 @@ def tier5_contradictions_regression():
     print("TIER 5 CONTRADICTIONS REGRESSION CHECKS")
     print("=" * 60)
 
-    from aleph.contradictions import (
+    from citefall.contradictions import (
         classify_pair, detect_all, dispose, _ALLOWED_DISPOSITIONS,
     )
-    from aleph.lint import lint as lint_cmd
+    from citefall.lint import lint as lint_cmd
 
     # -- FakeLLM that dispatches on the DETECT prompt substring --
     class DetectFakeLLM:
@@ -1634,7 +1640,7 @@ def tier6_authority_regression():
     print("TIER 6 AUTHORITY REGRESSION CHECKS")
     print("=" * 60)
 
-    from aleph.authority import (
+    from citefall.authority import (
         validate_metadata, authority_rank, is_retracted, is_effective_at,
         set_metadata, retract_source, unretract_source,
         DOMAIN_SCHEMAS,
@@ -1782,7 +1788,7 @@ def tier6_authority_regression():
         cached = store.get_cached_view("how long do tesla batteries last?")
         assert cached is not None, "view should be cached"
         # view-cache / view-get and `ask` must agree on the key.
-        from aleph.query import _compute_cache_hash
+        from citefall.query import _compute_cache_hash
         assert cached["query_hash"] == _compute_cache_hash(
             "How long do Tesla batteries last?", None), \
             "agent-mode and ask cache keys must match"
@@ -1812,13 +1818,13 @@ def tier6_authority_regression():
         assert meta_after["metadata"]["retraction_reason"] == "data fabrication"
         print("  Tier 6.5 OK: retract cascade: claim=retracted, concept=stale, view=invalidated")
 
-        # ---- T6.6: Retract non-scientific -> error ----
+        # ---- T6.6: Retract works on any domain ----
         # Restore legal metadata on legal_sid
         set_metadata(store, legal_sid, "legal", legal_meta)
-        err_result = retract_source(store, legal_sid, "some reason")
-        assert err_result.get("error") == "not_scientific_domain", \
-            f"T6.6 expected not_scientific_domain, got {err_result}"
-        print("  Tier 6.6 OK: retract_source on non-scientific returns error not_scientific_domain")
+        legal_result = retract_source(store, legal_sid, "some reason")
+        assert legal_result["after"]["metadata"]["retraction_reason"] == "some reason"
+        unretract_source(store, legal_sid, "restored")
+        print("  Tier 6.6 OK: retract_source works on a legal source")
 
         # ---- T6.7: Unretract reverses ----
         unretract_result = unretract_source(store, sid, "erratum correction")
@@ -1840,7 +1846,7 @@ def tier6_authority_regression():
         # ---- Additional: is_retracted / is_effective_at helpers ----
         assert is_retracted({"domain": "scientific", "metadata": {"retracted": True}}) is True
         assert is_retracted({"domain": "scientific", "metadata": {"retracted": False}}) is False
-        assert is_retracted({"domain": "legal", "metadata": {"retracted": True}}) is False
+        assert is_retracted({"domain": "legal", "metadata": {"retracted": True}}) is True
         assert is_retracted({"domain": "scientific", "metadata": {}}) is False
         assert is_retracted({}) is False  # just inner dict, no domain
 
@@ -1873,15 +1879,15 @@ def tier7_conditions_regression():
     print("TIER 7 CONDITIONS REGRESSION CHECKS")
     print("=" * 60)
 
-    from aleph.conditions import (
+    from citefall.conditions import (
         link_condition, unlink_condition, conditions_for_claim, overlap,
         VALID_KINDS, extract_scope_from_source, infer_conditions,
     )
-    from aleph.agent_cli import (
+    from citefall.agent_cli import (
         cmd_claim_condition_add, cmd_claim_condition_remove,
         cmd_claim_conditions_list, cmd_claim_add,
     )
-    from aleph.ingest import ingest_file
+    from citefall.ingest import ingest_file
 
     # -- FakeLLM for conditions that dispatches on prompt substrings --
     class ConditionsFakeLLM:
@@ -2183,7 +2189,7 @@ def tier7_conditions_regression():
             "control group showed no significant change."
         )
         sci_file = Path(d) / "science_ingest.md"
-        sci_file.write_text(sci_content)
+        sci_file.write_text(sci_content, encoding="utf-8")
 
         result = ingest_file(
             store, fake, sci_file, extract_conditions=True,
@@ -2224,7 +2230,7 @@ def tier7_conditions_regression():
             "control group showed no significant change."
         )
         sci_file2 = Path(d) / "science_noext.md"
-        sci_file2.write_text(sci_content2)
+        sci_file2.write_text(sci_content2, encoding="utf-8")
 
         result2 = ingest_file(
             store, fake, sci_file2, extract_conditions=False,
@@ -2271,10 +2277,10 @@ def tier8_query_integration_regression():
     print("TIER 8 QUERY INTEGRATION REGRESSION CHECKS")
     print("=" * 60)
 
-    from aleph.query import query as run_query
-    from aleph import authority
-    from aleph import concepts
-    from aleph import contradictions
+    from citefall.query import query as run_query
+    from citefall import authority
+    from citefall import concepts
+    from citefall import contradictions
 
     # -- FakeLLM that dispatches on prompt substrings for v2 pipeline --
     class T8FakeLLM:
@@ -2639,10 +2645,10 @@ def scenario_end_to_end():
     print("SCENARIO END-TO-END")
     print("=" * 60)
 
-    from aleph.query import query as run_query
-    from aleph import authority
-    from aleph import concepts
-    from aleph import contradictions
+    from citefall.query import query as run_query
+    from citefall import authority
+    from citefall import concepts
+    from citefall import contradictions
 
     # -- FakeLLM that covers the full pipeline --
     class ScenarioFakeLLM:
@@ -2760,10 +2766,10 @@ def scenario_end_to_end():
             "but dopamine impairs working memory in older adults."
         )
         paper_path = Path(d) / "dopamine_study.md"
-        paper_path.write_text(paper)
+        paper_path.write_text(paper, encoding="utf-8")
 
         # Step 4: Ingest with extract_conditions
-        from aleph.ingest import ingest_file
+        from citefall.ingest import ingest_file
         result = ingest_file(store, fake, paper_path, extract_conditions=True)
         assert result["status"] == "ingested", f"ingest failed: {result}"
         assert result["claims_added"] >= 2, f"expected >= 2 atomic claims: {result}"

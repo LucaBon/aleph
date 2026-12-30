@@ -16,7 +16,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from hypothesis import HealthCheck, settings
+from hypothesis import HealthCheck, assume, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import (
     RuleBasedStateMachine,
@@ -26,10 +26,12 @@ from hypothesis.stateful import (
     rule,
 )
 
-from aleph import authority
-from aleph.contradictions import dispose
-from aleph.db import Store
-from aleph.query import _cache_view
+from citefall import authority
+from citefall.concepts import validate_concept
+from citefall.contradictions import dispose
+from citefall.db import Store
+from citefall.errors import ResolutionRefused, SourceRetracted, SupersedeRefused
+from citefall.query import _cache_view
 
 settings.register_profile(
     "default", max_examples=200, stateful_step_count=40, deadline=None,
@@ -41,6 +43,15 @@ settings.register_profile(
 )
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "default"))
 
+
+class _VerdictLLM:
+    def __init__(self, verdict):
+        self.verdict = verdict
+
+    def complete_json(self, system, user):
+        return {"verdict": self.verdict, "reason": "r"}
+
+
 SUBJECTS = ["battery", "batteries", "cell", "pack", "motor"]
 WORDS = ["retains", "capacity", "ninety", "percent", "after", "miles", "degrades", "slowly"]
 
@@ -51,6 +62,7 @@ class CascadeMachine(RuleBasedStateMachine):
         self._tmp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self._tmp.name) / "t.db")
         self.n_sources = 0
+        self.written_as = {}  # claim id -> the subject it was added under
 
     def teardown(self):
         self.store.close()
@@ -107,14 +119,39 @@ class CascadeMachine(RuleBasedStateMachine):
         content = self.store.get_source(sid)["content"]
         start = data.draw(st.integers(0, len(content) - 1))
         end = data.draw(st.integers(start + 1, len(content)))
-        self.store.add_claim(sid, subject, "has", content[start:end], start, end, 0.8)
+        assume(content[start:end].strip())  # add_claim refuses blank spans
+        try:
+            cid = self.store.add_claim(sid, subject, "has", content[start:end], start, end, 0.8)
+            self.written_as[cid] = subject
+        except SourceRetracted:
+            assert self.store.is_source_retracted(sid)
 
     @precondition(lambda self: len(self._active_claims()) >= 2)
     @rule(data=st.data())
     def supersede(self, data):
-        old, new = data.draw(st.lists(st.sampled_from(self._active_claims()),
-                                      min_size=2, max_size=2, unique=True))
-        self.store.supersede_claim(old, new)
+        # any pair, itself and inactive claims included: refused or applied,
+        # never accepted without effect
+        ids = st.sampled_from(self._ids("SELECT id FROM claims ORDER BY id"))
+        old, new = data.draw(ids), data.draw(ids)
+        try:
+            self.store.supersede_claim(old, new)
+        except SupersedeRefused:
+            return
+        row = self.store.get_claim(old)
+        assert (row["status"], row["superseded_by"]) == ("superseded", new)
+
+    @precondition(lambda self: len(self._active_claims()) >= 2)
+    @rule(data=st.data(), kind=st.sampled_from(["scope", "sample"]))
+    def change_condition(self, data, kind):
+        claim, cond = data.draw(st.lists(st.sampled_from(self._active_claims()),
+                                         min_size=2, max_size=2, unique=True))
+        self.store.cache_view("cond", f"answer [claim:{claim}]", [claim])
+        before = [tuple(r) for r in self.store.get_claim_conditions(claim)]
+        self.store.add_claim_condition(claim, cond, kind, True, 0.9)
+        if [tuple(r) for r in self.store.get_claim_conditions(claim)] != before:
+            assert self.store.get_cached_view("cond") is None
+        else:
+            assert self.store.get_cached_view("cond") is not None
 
     # ---------- aliases ----------
 
@@ -151,6 +188,18 @@ class CascadeMachine(RuleBasedStateMachine):
         if attest:
             self.store.attest_concept(cid, attested_by="test", rationale="checked")
 
+    @precondition(lambda self: self._ids("SELECT id FROM concepts"))
+    @rule(data=st.data(), verdict=st.sampled_from(["GROUNDED", "UNGROUNDED"]))
+    def validate_concept(self, data, verdict):
+        cid = data.draw(st.sampled_from(self._ids("SELECT id FROM concepts")))
+        before = self.store.get_concept(cid)["status"]
+        validate_concept(self.store, _VerdictLLM(verdict), cid)
+        if before == "attested" and verdict == "UNGROUNDED":
+            assert self.store.get_concept(cid)["status"] == "attested"
+        if before == "active" and verdict == "UNGROUNDED":
+            assert self.store.get_concept(cid)["status"] == "stale"
+            assert self.store.open_concept_review(cid, "ungrounded") is not None
+
     @precondition(lambda self: self._ids(
         "SELECT id FROM concepts WHERE status IN ('active','attested')"))
     @rule(data=st.data(), status=st.sampled_from(["superseded", "invalidated", "stale"]))
@@ -168,13 +217,12 @@ class CascadeMachine(RuleBasedStateMachine):
                                   min_size=2, max_size=2, unique=True))
         self.store.add_contradiction(a, b)
 
-    @precondition(lambda self: self._ids(
-        "SELECT id FROM contradictions WHERE status = 'open'"))
+    @precondition(lambda self: self._ids("SELECT id FROM contradictions"))
     @rule(data=st.data(), disposition=st.sampled_from(
         ["supersede", "retracted", "replicate", "coexist", "dispute", "gap"]))
     def dispose_contradiction(self, data, disposition):
-        ct_id = data.draw(st.sampled_from(self._ids(
-            "SELECT id FROM contradictions WHERE status = 'open'")))
+        # disposed ones too: a decision can be changed
+        ct_id = data.draw(st.sampled_from(self._ids("SELECT id FROM contradictions")))
         row = self.store.conn.execute(
             "SELECT claim_a_id, claim_b_id FROM contradictions WHERE id = ?", (ct_id,)
         ).fetchone()
@@ -195,6 +243,23 @@ class CascadeMachine(RuleBasedStateMachine):
             # Refusals are fine (e.g. a member already inactive); silent
             # acceptance of a bad state is what the invariant catches.
             assert "inactive" in str(e) or "not_active" in str(e), e
+
+    @precondition(lambda self: self._ids("SELECT id FROM contradictions"))
+    @rule(data=st.data())
+    def resolve_contradiction(self, data):
+        # any state, inactive members and earlier dispositions included
+        ct_id = data.draw(st.sampled_from(self._ids("SELECT id FROM contradictions")))
+        pair = self.store.conn.execute(
+            "SELECT claim_a_id, claim_b_id FROM contradictions WHERE id = ?", (ct_id,)
+        ).fetchone()
+        keep = data.draw(st.sampled_from(list(pair)))
+        active = self.store.get_claim(keep)["status"] == "active"
+        try:
+            self.store.resolve_contradiction(ct_id, keep)
+        except ResolutionRefused:
+            assert not active
+        else:
+            assert active
 
     # ---------- views ----------
 
@@ -218,8 +283,107 @@ class CascadeMachine(RuleBasedStateMachine):
         violations = self.store.check_invariants()
         assert violations == [], violations
 
+    @invariant()
+    def every_claim_is_where_its_subject_resolves(self):
+        # Whatever merges, overwrites and undos happened, and in what order.
+        if not hasattr(self, "store"):
+            return
+        for row in self.store.conn.execute("SELECT id, subject FROM claims"):
+            assert row["subject"] == self.store.resolve_subject(self.written_as[row["id"]])
+
 
 TestCascade = CascadeMachine.TestCase
+
+
+class AliasMachine(RuleBasedStateMachine):
+    """Aliases and claims only: CascadeMachine rarely spends enough steps on
+    aliases to reach a chain that is overwritten, undone and undone again."""
+
+    SUBJECTS = ["battery", "cell", "pack", "motor", "engine"]
+
+    def __init__(self):
+        super().__init__()
+        self.store = Store(":memory:")
+        self.sid = self.store.add_source("a.txt", "content")
+        self.written_as = {}
+
+    def teardown(self):
+        self.store.close()
+
+    @rule(subject=st.sampled_from(SUBJECTS))
+    def add_claim(self, subject):
+        cid = self.store.add_claim(self.sid, subject, "has", "content", 0, 7, 0.8)
+        self.written_as[cid] = subject
+
+    @rule(a=st.sampled_from(SUBJECTS), b=st.sampled_from(SUBJECTS), force=st.booleans())
+    def add_alias(self, a, b, force):
+        self.store.add_alias(a, b, force=force)
+
+    @rule(a=st.sampled_from(SUBJECTS))
+    def undo_alias(self, a):
+        self.store.undo_alias(a)
+
+    @invariant()
+    def every_claim_is_where_its_subject_resolves(self):
+        for cid, subject in self.written_as.items():
+            assert self.store.get_claim(cid)["subject"] == self.store.resolve_subject(subject)
+
+
+TestAliases = AliasMachine.TestCase
+
+
+class PredicateAliasMachine(RuleBasedStateMachine):
+    """Predicate aliases in two domains and in the "*" fallback, added and removed."""
+
+    PREDICATES = ["hold", "contain", "carry", "bear"]
+    DOMAINS = ["legal", "scientific", None]  # None: a source without metadata
+
+    def __init__(self):
+        super().__init__()
+        self.store = Store(":memory:")
+        self.claims = {}
+        for domain in self.DOMAINS:
+            sid = self.store.add_source(f"{domain}.txt", f"content {domain}")
+            if domain:
+                self.store.set_source_metadata(sid, domain, {})
+            for predicate in self.PREDICATES:
+                cid = self.store.add_claim(sid, "pack", predicate, "content", 0, 7, 0.8)
+                self.claims[cid] = domain
+
+    def teardown(self):
+        self.store.close()
+
+    @rule(domain=st.sampled_from(["legal", "scientific", "*"]),
+          a=st.sampled_from(PREDICATES), b=st.sampled_from(PREDICATES))
+    def add_alias(self, domain, a, b):
+        self.store.add_predicate_alias(domain, a, b)
+
+    @rule(domain=st.sampled_from(["legal", "scientific", "*"]), a=st.sampled_from(PREDICATES))
+    def remove_alias(self, domain, a):
+        self.store.remove_predicate_alias(domain, a)
+
+    @invariant()
+    def no_chain_is_a_cycle(self):
+        rows = self.store.list_predicate_aliases()
+        for domain in self.DOMAINS:
+            step = {r["alias_from"]: r["canonical_to"] for r in rows if r["domain"] == "*"}
+            step.update({r["alias_from"]: r["canonical_to"] for r in rows
+                         if r["domain"] == domain})
+            for predicate in self.PREDICATES:
+                seen = []
+                while predicate in step:
+                    assert predicate not in seen, (domain, seen)
+                    seen.append(predicate)
+                    predicate = step[predicate]
+
+    @invariant()
+    def no_claim_sits_under_an_alias(self):
+        for cid, domain in self.claims.items():
+            predicate = self.store.get_claim(cid)["predicate"]
+            assert self.store.resolve_predicate(predicate, domain=domain) == predicate
+
+
+TestPredicateAliases = PredicateAliasMachine.TestCase
 
 
 # ---------- targeted scenarios ----------
@@ -352,6 +516,79 @@ def test_predicate_alias_rewrites_claims_to_end_of_chain(store):
     assert store.get_claim(cid)["predicate"] == store.normalize_subject("contains")
 
 
+LONG_CHAIN = [f"part {c}" for c in "abcdefghijklmno"]
+
+
+def _long_predicate_chain(store, domains, backwards=False):
+    """part a -> part b -> ... -> part o, the aliases taking ``domains`` in turn."""
+    links = [(domains[i % len(domains)], a, b)
+             for i, (a, b) in enumerate(zip(LONG_CHAIN, LONG_CHAIN[1:]))]
+    for domain, a, b in reversed(links) if backwards else links:
+        store.add_predicate_alias(domain, a, b)
+
+
+# In the last case the chain goes back and forth between "legal" and the "*" fallback.
+each_scope = pytest.mark.parametrize("domains", [["*"], ["legal"], ["legal", "*"]])
+
+
+@each_scope
+@pytest.mark.parametrize("backwards", [False, True])
+def test_long_predicate_chains_are_followed_to_the_end(store, domains, backwards):
+    sid = store.add_source("a.txt", "the pack holds 75 kWh")
+    store.set_source_metadata(sid, "legal", {})
+    claim = store.add_claim(sid, "pack", LONG_CHAIN[0], "75 kWh", 15, 21, 0.8)
+    _long_predicate_chain(store, domains, backwards)
+    assert (store.get_claim(claim)["predicate"],
+            store.resolve_predicate(LONG_CHAIN[0], domain="legal")) == (LONG_CHAIN[-1],) * 2
+
+
+@each_scope
+def test_long_predicate_chains_cannot_be_closed_into_a_cycle(store, domains):
+    _long_predicate_chain(store, domains)
+    closing = store.add_predicate_alias("legal", LONG_CHAIN[-1], LONG_CHAIN[0])
+    assert closing.get("note") == "would-create-cycle"
+
+
+def test_wildcard_predicate_alias_cannot_close_a_cycle_inside_a_domain(store, cli):
+    store.add_predicate_alias("legal", "b", "a")
+    code, error = cli("predicate-alias-add", "--domain", "*", "a", "b")
+    assert (code, error["code"], error["details"]["cycle_domain"]) == (
+        1, "alias_would_create_cycle", "legal")
+    assert len(store.list_predicate_aliases()) == 1
+
+
+def test_wildcard_predicate_alias_is_fine_where_the_domain_overrides_it(store):
+    store.add_predicate_alias("legal", "a", "c")
+    store.add_predicate_alias("legal", "b", "a")  # legal: b -> a -> c
+    assert "note" not in store.add_predicate_alias("*", "a", "b")
+    assert store.resolve_predicate("a", domain="legal") == "c"
+
+
+def test_removing_a_predicate_alias_cannot_uncover_a_cycle(store, cli):
+    store.add_predicate_alias("legal", "b", "c")
+    store.add_predicate_alias("*", "b", "a")
+    store.add_predicate_alias("legal", "a", "b")  # legal: a -> b -> c
+    code, error = cli("predicate-alias-remove", "--domain", "legal", "b")
+    assert (code, error["code"]) == (1, "alias_would_create_cycle")
+    assert store.resolve_predicate("a", domain="legal") == "c"
+    for domain, alias in (("*", "b"), ("legal", "b")):
+        assert store.remove_predicate_alias(domain, alias) == {"removed": True}
+
+
+@pytest.mark.parametrize("legal_alias", [("a", "c"), ("b", "c")])
+def test_wildcard_predicate_alias_rewrites_claims_as_their_domain_resolves(store, legal_alias):
+    claims = {}
+    store.add_predicate_alias("legal", *legal_alias)
+    for domain in ("legal", "scientific", None):
+        sid = store.add_source(f"{domain}.txt", f"text {domain}")
+        if domain:
+            store.set_source_metadata(sid, domain, {})
+        claims[domain] = store.add_claim(sid, "pack", "a", "text", 0, 4, 0.8)
+    assert store.add_predicate_alias("*", "a", "b")["claims_rewritten"] == 3
+    assert {d: store.get_claim(c)["predicate"] for d, c in claims.items()} == {
+        "legal": "c", "scientific": "b", None: "b"}
+
+
 def test_redisposing_replicate_never_compounds_confidence(store):
     sid = store.add_source("a.txt", "capacity is 90 percent; capacity is ninety percent")
     a = _claim(store, sid, "90 percent")
@@ -365,35 +602,30 @@ def test_redisposing_replicate_never_compounds_confidence(store):
     assert store.check_invariants() == []
 
 
-class _GroundedLLM:
-    def complete_json(self, system, user):
-        return {"verdict": "GROUNDED", "reason": "ok"}
-
-
 def test_validate_does_not_revive_superseded_or_invalidated_concepts(store):
-    from aleph.concepts import invalidate_concept, validate_concept
+    from citefall.concepts import invalidate_concept
 
     sid = store.add_source("a.txt", "cells degrade slowly; packs degrade fast")
     a = _claim(store, sid, "cells degrade slowly")
     old = store.add_concept("battery", "old", "summary", 0.7, [(a, "premise")])
     new = store.add_concept("battery", "new", "summary", 0.7, [(a, "premise")])
     store.update_concept_status(old, "superseded", superseded_by=new)
-    validate_concept(store, _GroundedLLM(), old)
+    validate_concept(store, _VerdictLLM("GROUNDED"), old)
     row = store.get_concept(old)
     assert row["status"] == "superseded" and row["superseded_by"] == new
 
     invalidate_concept(store, new, "wrong scope")
-    validate_concept(store, _GroundedLLM(), new)
+    validate_concept(store, _VerdictLLM("GROUNDED"), new)
     row = store.get_concept(new)
     assert row["status"] == "invalidated"
 
     fresh = store.add_concept("battery", "fresh", "summary", 0.7, [(a, "premise")])
-    validate_concept(store, _GroundedLLM(), fresh)
+    validate_concept(store, _VerdictLLM("GROUNDED"), fresh)
     assert store.get_concept(fresh)["status"] == "active"
 
 
 def test_invalidate_records_reason(store):
-    from aleph.concepts import invalidate_concept
+    from citefall.concepts import invalidate_concept
 
     sid = store.add_source("a.txt", "cells degrade slowly")
     a = _claim(store, sid, "cells degrade slowly")
@@ -403,7 +635,7 @@ def test_invalidate_records_reason(store):
 
 
 def test_resolve_by_recency_leaves_pairs_with_inactive_members_open(store):
-    from aleph.lint import resolve_by_recency
+    from citefall.lint import resolve_by_recency
 
     old = store.add_source("old.txt", "retention is 30 days")
     new = _scientific_source(store, "new.txt", "retention is 90 days")

@@ -20,7 +20,7 @@ One JSON object per line:
 |---|---|---|
 | `id` | yes | Unique pair id |
 | `span` | yes | The cited span, verbatim from the source |
-| `context` | no | The span's context window (`aleph.fidelity.context_window`) |
+| `context` | no | The span's context window (`citefall.fidelity.context_window`) |
 | `sentence` | yes | The sentence that cites the span |
 | `label` | yes | `SUPPORTED` or `UNSUPPORTED` |
 | `error_type` | for `UNSUPPORTED` | What is wrong, e.g. `number`, `date`, `negation`, `entity-swap`, `scope`, `overgeneralization`, `addition`, `contradiction`, `outside-context` |
@@ -31,7 +31,9 @@ One JSON object per line:
 
 Judge the sentence against the `span` and `context` shown in the pair, not against the rest of the document. A sentence is `SUPPORTED` only if every factual element in it (numbers, dates, units, negation, named entities, scope, and causal claims) is stated or clearly implied there.
 
-This rule makes three draft pairs (`v021`, `v035`, `v037`) `UNSUPPORTED` with `error_type: outside-context`. Each takes a date from a section heading. The heading is in the source, but it is outside the context window, which stops at paragraph breaks. Whether the context window should include the enclosing section heading is an open design question. These pairs measure its cost.
+This rule makes three draft pairs (`v021`, `v035`, `v037`) `UNSUPPORTED` with `error_type: outside-context`. Each takes a date from a section heading. The heading is in the source, but it is outside the context window, which stops at paragraph breaks. Whether the context window should include the enclosing section heading is an open design question. These pairs measure its cost. In `aleph` itself the layered verifier now reads the headings (`fidelity.Passage.context`); the default verifier doesn't. The pairs carry their own `context`, without headings, so neither shows in these rates.
+
+The baseline reads a span that is a fragment inside the sentence or list item it is part of, as `ask` does, taking it from the pair's `context`.
 
 ## Rates
 
@@ -45,15 +47,15 @@ This rule makes three draft pairs (`v021`, `v035`, `v037`) `UNSUPPORTED` with `e
 
 ```bash
 # No API key: the layered verifier's deterministic layer on its own
-python -m aleph.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
+python -m citefall.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
     --verifier deterministic --out det.json
 
 # Baseline: ask's default span check (needs ANTHROPIC_API_KEY)
-python -m aleph.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
+python -m citefall.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
     --verifier baseline --out baseline.json
 
 # Layered: deterministic -> entailment (if ALEPH_ENTAILER=nli) -> LLM
-python -m aleph.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
+python -m citefall.verifier_eval --pairs benchmark/verifier_eval/pairs.jsonl \
     --verifier layered --out layered.json
 ```
 

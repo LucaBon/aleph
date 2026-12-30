@@ -7,9 +7,9 @@ import time
 
 import pytest
 
-from aleph import authority
-from aleph.db import Store
-from aleph.lint import resolve_by_recency, resolve_by_source_date
+from citefall import authority
+from citefall.db import Store
+from citefall.lint import resolve_by_recency, resolve_by_source_date
 
 DAY = 86400.0
 
@@ -219,7 +219,7 @@ def test_resolve_by_recency_returns_the_resolved_count(store):
 
 def test_lint_cli_prints_skip_reasons(tmp_path, capsys, monkeypatch):
     import json as _json
-    from aleph.cli import main
+    from citefall.cli import main
     db = tmp_path / "cli.db"
     s = Store(db)
     a = _claim(s, "10 years", "scientific", published_at=2.0)

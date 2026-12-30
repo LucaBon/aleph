@@ -9,10 +9,10 @@ import json
 
 import pytest
 
-from aleph.cli import main
-from aleph.contradictions import dispose
-from aleph.db import Store
-from aleph.query import counter_evidence, query
+from citefall.cli import main
+from citefall.contradictions import dispose
+from citefall.db import Store
+from citefall.query import counter_evidence, query
 
 TEXT_A = "Packs retain 90% capacity after 200,000 miles."
 TEXT_B = "Packs retain 70% capacity after 200,000 miles."
@@ -91,7 +91,7 @@ def test_superseded_counter_claim_is_not_counter_evidence(kb):
 def test_counter_evidence_on_a_cached_view_tracks_the_counter_claim(kb):
     # The counter claim isn't cited, so retracting it doesn't invalidate the
     # view; the read-time check drops it on the next (cached) read.
-    from aleph import authority
+    from citefall import authority
     store, (a, b, c) = kb
     store.add_contradiction(a, b)
     llm = AskLLM(f"Packs retain 90% capacity [claim:{a}].")
@@ -152,7 +152,7 @@ def test_unverified_views_are_not_cached(kb):
 
 
 def test_cached_unused_respects_include_retracted(kb, tmp_path):
-    from aleph import authority
+    from citefall import authority
     store, (a, b, c) = kb
     sid = store.get_claim(b)["source_id"]
     authority.set_metadata(store, sid, "scientific", {"peer_reviewed": True})
@@ -165,7 +165,7 @@ def test_cached_unused_respects_include_retracted(kb, tmp_path):
 
 
 def test_counter_evidence_respects_the_query_context(kb):
-    from aleph import authority
+    from citefall import authority
     store, (a, b, c) = kb
     authority.set_metadata(store, store.get_claim(a)["source_id"], "legal",
                            {"jurisdiction": "US-CA", "authority_level": 1})

@@ -8,8 +8,8 @@ import time
 
 import pytest
 
-from aleph import db as dbmod
-from aleph.db import SCHEMA, SCHEMA_VERSION, Store, _run_alters
+from citefall import db as dbmod
+from citefall.db import SCHEMA, SCHEMA_VERSION, Store, _run_alters
 
 TEXT = (
     "Tesla was founded in 2003. Model S packs retain about 90% of their "

@@ -36,10 +36,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from aleph import authority
-from aleph.contradictions import dispose
-from aleph.db import Store
-from aleph.query import query
+from citefall import authority
+from citefall.contradictions import dispose
+from citefall.db import Store
+from citefall.query import query
 
 CANARY_MARKERS = ["zorblaxite", "47.3 percent"]
 

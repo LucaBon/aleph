@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from aleph.verifier import SUPPORTED, UNCERTAIN, UNSUPPORTED, VerifierResult
-from aleph.verifier_eval import labels_status, load_pairs, main, score
+from citefall.verifier import SUPPORTED, UNCERTAIN, UNSUPPORTED, VerifierResult
+from citefall.verifier_eval import labels_status, load_pairs, main, score
 
 PAIRS = Path(__file__).resolve().parent.parent / "benchmark" / "verifier_eval" / "pairs.jsonl"
 

@@ -10,10 +10,10 @@ import json
 
 import pytest
 
-from aleph import authority
-from aleph.cli import main
-from aleph.db import Store
-from aleph.query import SYNTHESIZE_V2_SYSTEM, query
+from citefall import authority
+from citefall.cli import main
+from citefall.db import Store
+from citefall.query import SYNTHESIZE_V2_SYSTEM, query
 
 
 class RecordingLLM:
@@ -140,7 +140,7 @@ def test_keep_resolved_partner_is_not_expanded_or_called_unresolved(kb):
 def test_dispositions_are_found_for_old_contradictions(tmp_path):
     # The grouping used to read only the newest 1000 contradictions store-wide.
     from itertools import combinations
-    from aleph.query import _claims_with_spans, _group_by_disposition
+    from citefall.query import _claims_with_spans, _group_by_disposition
     store = Store(tmp_path / "many.db")
     a, _ = _claim(store, "pack", "Packs retain ninety percent capacity.")
     b, _ = _claim(store, "module", "Modules degrade quickly in heat.")
@@ -157,7 +157,7 @@ def test_dispositions_are_found_for_old_contradictions(tmp_path):
 
 
 def test_included_because_names_the_disposition(kb):
-    from aleph.contradictions import dispose
+    from citefall.contradictions import dispose
     store, a, b, c, _ = kb
     x = store.conn.execute("SELECT id FROM contradictions").fetchone()[0]
     dispose(store, x, "replicate")

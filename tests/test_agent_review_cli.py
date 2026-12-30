@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from aleph.cli import main
+from citefall.cli import main
 
 TEXT = (
     "Tesla was founded in 2003. Model S packs retain about 90% of their "

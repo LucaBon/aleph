@@ -12,7 +12,7 @@ There's a second difference: the verifier runs per-sentence, against the *specif
 
 ## "Why not just use a database?"
 
-Aleph IS a database. The contribution is the one invariant it enforces at the write boundary: **every claim's span must be a verbatim substring of its source**. [`cmd_claim_add`](../src/aleph/agent_cli.py) refuses any claim whose span cannot be located by `content.find(span)` — so nothing ungrounded ever enters the store.
+Aleph IS a database. The contribution is the one invariant it enforces at the write boundary: **every claim's span must be a verbatim substring of its source**. [`cmd_claim_add`](../src/citefall/agent_cli.py) refuses any claim whose span cannot be located by `content.find(span)` — so nothing ungrounded ever enters the store.
 
 Strip that invariant and Aleph becomes a regular SQL database with a couple of auxiliary tables. Keep it and you get provenance-by-construction: every row you can retrieve, you can trace back to specific source characters without a second system, without a content-hash scheme, without trust in whoever wrote the row.
 
@@ -26,11 +26,11 @@ In practice this means an LLM can hallucinate the *index card* (the tuple) but n
 
 That strictness is the feature, not a limitation. Any fuzzy-match fallback at the write boundary — whitespace-normalised match, near-duplicate match, semantic match — breaks the invariant the verifier relies on. If the span is an approximation, the verifier is checking the generated sentence against an approximation of the source, and the whole grounding guarantee becomes probabilistic again.
 
-In practice, agents drive `claim-add` and are perfectly capable of copying verbatim from text they just read. The ingestion code in [`src/aleph/ingest.py`](../src/aleph/ingest.py) does fall back to whitespace-normalised matching *once*, inside the automated claim-extraction path — but the refusal is the default, and an ungrounded claim is dropped rather than silently accepted.
+In practice, agents drive `claim-add` and are perfectly capable of copying verbatim from text they just read. The ingestion code in [`src/citefall/ingest.py`](../src/citefall/ingest.py) does fall back to whitespace-normalised matching *once*, inside the automated claim-extraction path — but the refusal is the default, and an ungrounded claim is dropped rather than silently accepted.
 
 ## "Keyword retrieval won't scale."
 
-For the MVP, yes. `Store.search_claims` ([db.py](../src/aleph/db.py)) is SQLite `LIKE`-based keyword ranking. It works well for specific terms and proper nouns; it fails on thesaurus-style queries.
+For the MVP, yes. `Store.search_claims` ([db.py](../src/citefall/db.py)) is SQLite `LIKE`-based keyword ranking. It works well for specific terms and proper nouns; it fails on thesaurus-style queries.
 
 This is the **one** swap point for retrieval. Every other part of the pipeline consumes a ranked list of claim rows and doesn't care how they were ranked. Dropping in BM25 (`rank-bm25`) or embeddings (`sentence-transformers` + FAISS) means rewriting one method. The claim graph, the verifier, the cache, the cascade-delete — all unaffected.
 

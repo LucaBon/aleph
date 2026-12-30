@@ -3,8 +3,8 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "aleph-kb"
-version = "0.1.0"
+name = "citefall"
+dynamic = ["version"]
 description = "Stateless-view knowledge base for LLMs: atomic claims with source spans, verified on every read."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -17,19 +17,22 @@ classifiers = [
     "Operating System :: OS Independent",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-dependencies = [
-    "anthropic>=0.40.0",
-]
+dependencies = []
 
 [project.optional-dependencies]
+# The default LLM adapter (citefall.LLM): API-mode `ingest` / `ask` / `lint` and
+# the LLM-calling agent commands. Everything else runs on the standard library.
+anthropic = [
+    "anthropic>=0.40.0",
+]
 # P2.3: optional embedding retriever (EmbeddingRetriever in retrieval.py).
-# Install with `pip install aleph-kb[embeddings]`.
+# Install with `pip install citefall[embeddings]`.
 embeddings = [
     "sentence-transformers>=2.2.0",
     "numpy>=1.24.0",
 ]
 # P2.1: YAML fixtures for MockLLM. JSON fixtures work without any extra
-# dependency; install YAML support with `pip install aleph-kb[yaml]`.
+# dependency; install YAML support with `pip install citefall[yaml]`.
 yaml = [
     "pyyaml>=6.0",
 ]
@@ -37,17 +40,27 @@ yaml = [
 dev = [
     "pytest>=8.0",
     "hypothesis>=6.100",
+    "anthropic>=0.40.0",  # the LLM adapter's retry tests
 ]
 
 [project.scripts]
-aleph = "aleph.cli:main"
+aleph = "citefall.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/your-org/aleph"
-Issues = "https://github.com/your-org/aleph/issues"
+Homepage = "https://github.com/LucaBon/aleph"
+Changelog = "https://github.com/LucaBon/aleph/blob/HEAD/CHANGELOG.md"
+Issues = "https://github.com/LucaBon/aleph/issues"
+
+[tool.hatch.version]
+path = "src/citefall/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+# corpus/ holds third-party texts that must not be redistributed on PyPI;
+# the others only serve people working in the repository.
+exclude = ["/corpus", "/skills", "/docs", "/.github", "/CLAUDE.md"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/aleph"]
+packages = ["src/citefall"]
 
 [tool.pytest.ini_options]
 # `pytest` alone runs the property suite plus both e2e scripts and the
