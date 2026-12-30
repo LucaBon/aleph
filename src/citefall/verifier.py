@@ -165,6 +165,23 @@ def co_cited_text(passage: CoCited) -> str:
     return f"(under the headings: {' > '.join(headings)})\n{text}" if headings else text
 
 
+def only_in_headings(sentence: str, span: str, context: str,
+                     headings: Sequence[str] = (),
+                     co_cited: Sequence[CoCited] = ()) -> tuple[list[dict], str]:
+    """The fidelity issues of ``sentence`` against everything it was given, and
+    a line for the prompt naming what only a heading states ("" if nothing):
+    models overlook that a value they were shown isn't in the text."""
+    text = "\n".join(t for t in [context, *(t for t, _ in co_cited)] if t)
+    all_headings = [*headings, *(h for _, hs in co_cited for h in hs)]
+    in_text = [i.to_dict() for i in check_fidelity(sentence, span, text)]
+    if not all_headings:
+        return in_text, ""
+    issues = [i.to_dict() for i in check_fidelity(
+        sentence, span, "\n".join([*all_headings, text]))]
+    values = [i["value"] for i in in_text if i not in issues]
+    return issues, f"\nOnly a heading states: {'; '.join(values)}\n" if values else ""
+
+
 def _strip_citations(sentence: str) -> str:
     return _CITATION.sub("", sentence).strip()
 
@@ -203,11 +220,7 @@ class LayeredVerifier:
             return VerifierResult(SUPPORTED, "deterministic", "sentence restates the span")
         evidence = "\n".join(t for t in [context, *(t for t, _ in co_cited)] if t)
         all_headings = [*headings, *(h for _, hs in co_cited for h in hs)]
-        in_text = [i.to_dict() for i in check_fidelity(sentence, span, evidence)]
-        issues = in_text
-        if all_headings:
-            issues = [i.to_dict() for i in check_fidelity(
-                sentence, span, "\n".join([*all_headings, evidence]))]
+        issues, hints = only_in_headings(sentence, span, context, headings, co_cited)
         rejecting = [i for i in issues if _rejects(i)]
         if rejecting:
             return VerifierResult(
@@ -229,10 +242,6 @@ class LayeredVerifier:
         # 3. LLM
         if self.llm is None:
             return VerifierResult(UNCERTAIN, "none", "no layer could decide", issues)
-        hints = ""
-        only_in_heading = [i["value"] for i in in_text if i not in issues]
-        if only_in_heading:
-            hints = "\nOnly a heading states: " + "; ".join(only_in_heading) + "\n"
         if issues:
             hints += ("\nA lexical check noted (possibly harmless, e.g. a sentence "
                      "opener): " + "; ".join(i["message"] for i in issues) + "\n")

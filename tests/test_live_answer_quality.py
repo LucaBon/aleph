@@ -362,6 +362,7 @@ def test_default_verifier_reads_headings_and_the_text_to_check_them(store, limit
     assert HEADINGS_RULE in system and Q.VERIFY_AROUND_RULE in system
     assert "# Limits\n## v2 (90 requests)" in user
     assert "Clients of v1 were slower." in user  # what contradicts the heading
+    assert "\nOnly a heading states: v2\n" in user
 
 
 def test_neighbouring_list_items_are_not_shown(store, policy):
@@ -422,6 +423,7 @@ def test_default_verifier_gets_the_rule_for_a_co_cited_heading(store, returns):
     assert len(llm.checks) == 2
     for system, user in llm.checks:
         assert "14 days to return" in user and HEADINGS_RULE in system
+        assert "\nOnly a heading states: 14\n" in user  # not the cited claims' IDs
     assert Q.VERIFY_AROUND_RULE not in llm.checks[0][0]  # no text around to speak of
 
 

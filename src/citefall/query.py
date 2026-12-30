@@ -23,7 +23,10 @@ from .keywords import extract_keywords as _extract_keywords, is_searchable, matc
 from .llm import LLM
 from .log import log
 from .retrieval import Retriever, default_retriever
-from .verifier import HEADINGS_RULE, CoCited, co_cited_text, headings_block
+from .verifier import (
+    HEADINGS_RULE, CoCited, _strip_citations, co_cited_text, headings_block,
+    only_in_headings,
+)
 
 # ---------------------------------------------------------------------------
 # Verdict ordering (worst wins when aggregating a multi-citation sentence).
@@ -1367,6 +1370,9 @@ def _verify_span(
         system = VERIFY_WITH_CONTEXT_SYSTEM
         if headings or any(hs for _, hs in co_cited):
             system += "\n\n" + HEADINGS_RULE + (VERIFY_AROUND_RULE if headings else "")
+            evidence += only_in_headings(
+                _strip_citations(sentence), span, f"{statement}\n{around}", headings,
+                co_cited)[1]
         user = VERIFY_WITH_CONTEXT_USER_TEMPLATE.format(
             span=span, evidence=evidence, sentence=sentence)
     try:
