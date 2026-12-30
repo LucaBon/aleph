@@ -269,6 +269,18 @@ class Passage:
     span_start: int = 0  # offset of ``span``
 
     @property
+    def labels(self) -> list[str]:
+        """All a verifier may be told of the headings: where the text is."""
+        from .labels import labels
+        return labels(self.headings)
+
+    @property
+    def _intro(self) -> str:
+        """``lead_in`` without the lines that are headings ("## Not allowed:")."""
+        return "\n".join(line for line in self.lead_in.split("\n")
+                         if not _MD_HEADING.match(line))
+
+    @property
     def outside_span(self) -> tuple[str, str]:
         """``sentence`` before and after the span."""
         at = self.span_start - self.sentence_start
@@ -278,24 +290,25 @@ class Passage:
     def statement(self) -> str:
         """The lead-in and the sentence the span is part of, or "" when the
         span already is that whole statement."""
-        text = "\n".join(t for t in (self.lead_in, self.sentence) if t)
+        text = "\n".join(t for t in (self._intro, self.sentence) if t)
         strip = " \t\n.;:,!?"
         return "" if text.strip(strip) == self.span.strip(strip) else text
 
     @property
     def text(self) -> str:
         """The lead-in and the neighbouring sentences, without the headings."""
-        return "\n".join(t for t in (self.lead_in, self.window) if t)
+        return "\n".join(t for t in (self._intro, self.window) if t)
 
     @property
     def around(self) -> str:
-        """The neighbouring sentences, to check the headings against. Not for a
+        """The neighbouring sentences, to check the labels against. Not for a
         list item: its neighbours are the other items, about other cases."""
         return "" if self.lead_in else self.window
 
     @property
     def context(self) -> str:
-        """Everything: headings, lead-in, neighbouring sentences."""
+        """Everything: headings, lead-in, neighbouring sentences. For the
+        fidelity checker only: never show a verifier a heading."""
         return "\n".join(t for t in (*self.headings, self.text) if t)
 
 
@@ -310,10 +323,17 @@ def passage(text: str, start: int, end: int,
         s_lo, s_hi = min(start, max(s_lo, item[0])), max(end, min(s_hi, item[1]))
     if lead_in and lead_in in text[s_lo:s_hi]:
         lead_in = ""
+    # A heading without a blank line around it isn't part of the sentence.
+    lo, hi = min(lo, s_lo), max(hi, s_hi)
+    for below, _ in sections(text)[1:]:
+        if below <= start:
+            lo, s_lo = max(lo, below), max(s_lo, below)
+        elif (above := text.rfind("\n", 0, below - 1) + 1) >= end:
+            hi, s_hi = min(hi, above), min(s_hi, above)
     while s_lo < start and text[s_lo].isspace():
         s_lo += 1
     return Passage(text[start:end], headings(text, start), lead_in,
-                   text[s_lo:s_hi].strip(), text[min(lo, s_lo):max(hi, s_hi)], s_lo, start)
+                   text[s_lo:s_hi].strip(), text[lo:hi].strip(), s_lo, start)
 
 
 # ---------- fidelity ----------

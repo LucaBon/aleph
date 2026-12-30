@@ -24,8 +24,7 @@ from .llm import LLM
 from .log import log
 from .retrieval import Retriever, default_retriever
 from .verifier import (
-    HEADINGS_RULE, CoCited, _strip_citations, co_cited_text, headings_block,
-    only_in_headings,
+    LABELS_RULE, CoCited, co_cited_text, where_block,
 )
 
 # ---------------------------------------------------------------------------
@@ -220,12 +219,11 @@ Sentence: {sentence}
 Verdict (JSON)."""
 
 
-# Added to VERIFY_WITH_CONTEXT_SYSTEM, with HEADINGS_RULE, when there are headings.
+# Added to VERIFY_WITH_CONTEXT_SYSTEM, with LABELS_RULE, when the span has a label.
 VERIFY_AROUND_RULE = """
-- The text around the span, if given, is there to see what the span is about.
-  When it introduces another case than the heading ("in that case", "until
-  then"), the span is about that other case, and a sentence saying so is right.
-  A fact stated only there is not supported by this span."""
+- The text around the span, if given, is there to see what the span is about
+  ("in that case", "until then"). A fact stated only there is not supported by
+  this span."""
 
 
 # --- VERIFY_CONCEPT (verbatim from 90-prompts.md) ---
@@ -1308,17 +1306,17 @@ def query(
 
 def _co_cited(store: Store, claim_ids) -> list[CoCited]:
     """What the other claims cited by a sentence contribute as evidence: each
-    span, inside the statement it is part of, with the headings it falls under."""
+    span, inside the statement it is part of, and where it is."""
     passages = [p for c in claim_ids if (p := store.get_passage(c)) is not None]
-    return [(p.statement or p.span, p.headings) for p in passages]
+    return [(p.statement or p.span, p.labels) for p in passages]
 
 
 def _verify_one(
     llm: LLM, store: Store, sentence: str, claim_id: int, co_cited: list[int] = (),
 ) -> tuple[str, str]:
     """Verify a sentence against one cited claim's span, read in the statement
-    it is part of, under its headings, and together with the other claims the
-    sentence cites.
+    it is part of, with where it is in the source, and together with the other
+    claims the sentence cites.
 
     Returns (verdict, reason). Verdict is one of GROUNDED | PARTIAL | UNGROUNDED
     | ERROR. ERROR means the verifier itself couldn't decide (parse/API failure),
@@ -1328,7 +1326,7 @@ def _verify_one(
     if p is None:
         return "UNGROUNDED", "cited claim not found"
     return _verify_span(llm, p.span, sentence, statement=p.statement,
-                        headings=p.headings, around=p.around,
+                        labels=p.labels, around=p.around,
                         co_cited=_co_cited(store, co_cited), claim_id=claim_id)
 
 
@@ -1343,24 +1341,24 @@ def _verify_layered(
     p = store.get_passage(claim_id)
     if p is None:
         return "UNGROUNDED", "cited claim not found"
-    r = verifier.verify(sentence, p.span, p.text, p.headings, _co_cited(store, co_cited))
+    r = verifier.verify(sentence, p.span, p.text, p.labels, _co_cited(store, co_cited))
     return _LAYERED_TO_ASK[r.verdict], f"[{r.layer}] {r.reason}"
 
 
 def _verify_span(
     llm: LLM, span: str, sentence: str, *, statement: str = "",
-    headings: list[str] = (), around: str = "",
+    labels: list[str] = (), around: str = "",
     co_cited: list[CoCited] = (), claim_id: Optional[int] = None,
 ) -> tuple[str, str]:
     """The LLM span check behind :func:`_verify_one`, on a raw span. Also the
     baseline the layered verifier is measured against. ``around``, the text
-    around the span, is only used to check the headings against."""
+    around the span, is only used to check the labels against."""
     system, user = VERIFY_SYSTEM, VERIFY_USER_TEMPLATE.format(span=span, sentence=sentence)
     evidence = ""
     if statement:
         evidence += f"\nThe statement the span is part of:\n---\n{statement}\n---\n"
-    if headings:
-        evidence += headings_block(headings)
+    if labels:
+        evidence += where_block(labels)
         if around.strip() not in ("", span.strip(), statement.strip()):
             evidence += f"\nThe text around the span:\n---\n{around}\n---\n"
     if co_cited:
@@ -1368,11 +1366,8 @@ def _verify_span(
                      + "\n---\n".join(map(co_cited_text, co_cited)) + "\n---\n")
     if evidence:
         system = VERIFY_WITH_CONTEXT_SYSTEM
-        if headings or any(hs for _, hs in co_cited):
-            system += "\n\n" + HEADINGS_RULE + (VERIFY_AROUND_RULE if headings else "")
-            evidence += only_in_headings(
-                _strip_citations(sentence), span, f"{statement}\n{around}", headings,
-                co_cited)[1]
+        if labels or any(where for _, where in co_cited):
+            system += "\n\n" + LABELS_RULE + (VERIFY_AROUND_RULE if labels else "")
         user = VERIFY_WITH_CONTEXT_USER_TEMPLATE.format(
             span=span, evidence=evidence, sentence=sentence)
     try:

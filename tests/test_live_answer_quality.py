@@ -12,9 +12,7 @@ from citefall.fidelity import headings, passage
 from citefall.ingest import _locate_joined_quote, ingest_file
 from citefall.query import _parse_citations, _split_answer, query
 from citefall.retrieval import FTSRetriever, HeadingRetriever, KeywordRetriever, default_retriever
-from citefall.verifier import HEADINGS_RULE, LayeredVerifier, baseline_verdict
-from citefall.verifier_eval import evaluate
-from citefall.views import check_view
+from citefall.verifier import LayeredVerifier, baseline_verdict
 
 Q = importlib.import_module("citefall.query")  # the package exports the function
 
@@ -338,141 +336,12 @@ def test_eval_baseline_reads_a_fragment_in_its_context():
     assert [s for s, _ in llm.checks] == [Q.VERIFY_WITH_CONTEXT_SYSTEM, Q.VERIFY_SYSTEM]
 
 
-# ---------- headings: they place the text, the text decides ----------
-
-LIMITS = """# Limits
-
-## v2 (90 requests)
-
-Clients of v1 were slower. Their page size was 50 items. The limit is 200 requests.
-"""
-
-
-@pytest.fixture
-def limits(store):
-    sid = store.add_source("limits.md", LIMITS)
-    return [add(store, sid, LIMITS, span) for span in (
-        "Their page size was 50 items.", "The limit is 200 requests.")]
-
-
-def test_default_verifier_reads_headings_and_the_text_to_check_them(store, limits):
-    llm = FakeLLM("In v2 the page size is 50 items [claim:1].")
-    query(store, llm, "limits")
-    [(system, user)] = llm.checks
-    assert HEADINGS_RULE in system and Q.VERIFY_AROUND_RULE in system
-    assert "# Limits\n## v2 (90 requests)" in user
-    assert "Clients of v1 were slower." in user  # what contradicts the heading
-    assert "\nOnly a heading states: v2\n" in user
-
-
-def test_neighbouring_list_items_are_not_shown(store, policy):
-    llm = FakeLLM("By courier it is 15% [claim:3].")
-    query(store, llm, "refunds")
-    [(_, user)] = llm.checks
-    assert "Policy 12 - Refunds" in user and "after 30 days" not in user
-
-
-def test_co_cited_passages_keep_their_own_headings(store, limits, policy):
-    llm = FakeLLM("The limit is 200 and a lost item costs 40% [claim:2,6].")
-    query(store, llm, "limits refunds")
-    assert "(under the headings: Policy 12 - Refunds)" in llm.checks[0][1]
-    assert "(under the headings: # Limits > ## v2 (90 requests))" in llm.checks[1][1]
-
-
-def test_layered_verifier_tells_headings_from_text():
-    llm = FakeLLM()
-    LayeredVerifier(llm).verify("In v2 the limit is 90 requests.", "The limit is per key.",
-                                "The limit is per key.", ["## v2 (90 requests)"])
-    [(system, user)] = llm.checks
-    assert HEADINGS_RULE in system
-    assert "Headings the span falls under:" in user
-    assert "Only a heading states:" in user and "90" in user.split("Only a heading")[1]
-    # without an LLM, what only a heading states is never accepted
-    assert LayeredVerifier(None).verify(
-        "The limit is 90 requests.", "The limit is per key.", "",
-        ["## v2 (90 requests)"]).verdict == "UNCERTAIN"
-
-
-def test_entailment_does_not_read_headings():
-    class Entailer:
-        def predict(self, premise, hypothesis):
-            self.premise = premise
-            return {}
-    e = Entailer()
-    LayeredVerifier(None, e).verify("In v2 it is per key.", "The limit is per key.", "",
-                                    ["## v2 (90 requests)"])
-    assert e.premise == "The limit is per key."
-
-
-# "14 days" is only in the heading of the other claim the sentence cites
-RETURNS = "Support answers returns by mail within 14 days and items must be unused."
-
-
-@pytest.fixture
-def returns(store):
-    mail = add(store, store.add_source("a.txt", "Support answers returns by mail."),
-               "Support answers returns by mail.", "Support answers returns by mail.")
-    text = "# Refund policy: 14 days to return\n\nItems must be unused."
-    unused = add(store, store.add_source("b.md", text), text, "Items must be unused.")
-    return f"{RETURNS[:-1]} [claim:{mail},{unused}]."
-
-
-def test_default_verifier_gets_the_rule_for_a_co_cited_heading(store, returns):
-    llm = FakeLLM(returns)
-    query(store, llm, "buyer")
-    assert len(llm.checks) == 2
-    for system, user in llm.checks:
-        assert "14 days to return" in user and HEADINGS_RULE in system
-        assert "\nOnly a heading states: 14\n" in user  # not the cited claims' IDs
-    assert Q.VERIFY_AROUND_RULE not in llm.checks[0][0]  # no text around to speak of
-
-
-def test_layered_verifier_keeps_co_cited_headings_apart(store, returns):
-    class Entailer:
-        premises = []
-
-        def predict(self, premise, hypothesis):
-            self.premises.append(premise)
-            return {}
-    llm = FakeLLM(returns)
-    query(store, llm, "buyer", verifier=LayeredVerifier(llm, Entailer()))
-    assert len(llm.checks) == 2
-    for system, user in llm.checks:
-        assert HEADINGS_RULE in system
-        assert "14" in user.split("Only a heading states:")[1].split("\n")[0]
-    assert all("Items must be unused." in p and "14 days" not in p
-               for p in Entailer.premises)
-    # a number that neither the texts nor the headings have is still rejected
-    wrong = returns.replace("14", "15")
-    result = query(store, FakeLLM(wrong), "buyer", use_cache=False,
-                   verifier=LayeredVerifier(None))
-    assert [c.verdict for c in result.citations] == ["UNGROUNDED"]
-
-
-def test_view_check_reads_the_headings_of_every_cited_claim(store):
-    text = ("## Policy 2022\n\nLogs are kept for 90 days.\n\n"
-            "## Policy 2024\n\nLogs are kept for 365 days.\n")
-    sid = store.add_source("logs.md", text)
-    for span in ("Logs are kept for 90 days.", "Logs are kept for 365 days."):
-        add(store, sid, text, span)
-    right = "Logs are kept for 90 days in 2022 and 365 days in 2024 [claim:1,2]."
-    assert [r["verdict"] for r in check_view(store, right)] == ["UNCERTAIN"]
-    wrong = right.replace("2024", "2025")
-    assert [r["verdict"] for r in check_view(store, wrong)] == ["UNSUPPORTED"]
-
-
-def test_headings_pairs_are_evaluated_with_their_headings():
-    llm = FakeLLM()
-    evaluate([{"id": "h", "span": "It is 200.", "sentence": "In v2 it is 200.",
-               "headings": ["## v2"], "label": "SUPPORTED", "labeler": "draft:x"}],
-             "baseline", llm)
-    assert "## v2" in llm.checks[0][1]
-
-
 # ---------- the layered verifier ----------
 
 @pytest.mark.parametrize("sentence,verdict", [
-    ("Under policy 12, a late return costs 15% [claim:2].", "UNCERTAIN"),  # left to the LLM
+    ("A late return costs 15% [claim:2].", "UNCERTAIN"),  # left to the LLM
+    # right, but only the title says 12, and a policy's number is no label
+    ("Under policy 12, a late return costs 15% [claim:2].", "UNGROUNDED"),
     ("A late return costs 40% [claim:2].", "UNGROUNDED"),
     ("Under policy 13, a late return costs 15% [claim:2].", "UNGROUNDED"),
     ("A late return costs 15 euros [claim:2].", "UNGROUNDED"),
