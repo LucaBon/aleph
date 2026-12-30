@@ -24,7 +24,7 @@ from .llm import LLM
 from .log import log
 from .retrieval import Retriever, default_retriever
 from .verifier import (
-    LABELS_RULE, CoCited, co_cited_text, where_block,
+    LABELS_RULE, CoCited, any_label, co_cited_text, where_block,
 )
 
 # ---------------------------------------------------------------------------
@@ -1306,9 +1306,9 @@ def query(
 
 def _co_cited(store: Store, claim_ids) -> list[CoCited]:
     """What the other claims cited by a sentence contribute as evidence: each
-    span, inside the statement it is part of, and where it is."""
+    span, inside the statement it is part of, with the headings it is under."""
     passages = [p for c in claim_ids if (p := store.get_passage(c)) is not None]
-    return [(p.statement or p.span, p.labels) for p in passages]
+    return [(p.statement or p.span, p.headings) for p in passages]
 
 
 def _verify_one(
@@ -1326,7 +1326,7 @@ def _verify_one(
     if p is None:
         return "UNGROUNDED", "cited claim not found"
     return _verify_span(llm, p.span, sentence, statement=p.statement,
-                        labels=p.labels, around=p.around,
+                        headings=p.headings, around=p.around,
                         co_cited=_co_cited(store, co_cited), claim_id=claim_id)
 
 
@@ -1341,24 +1341,25 @@ def _verify_layered(
     p = store.get_passage(claim_id)
     if p is None:
         return "UNGROUNDED", "cited claim not found"
-    r = verifier.verify(sentence, p.span, p.text, p.labels, _co_cited(store, co_cited))
+    r = verifier.verify(sentence, p.span, p.text, p.headings, _co_cited(store, co_cited))
     return _LAYERED_TO_ASK[r.verdict], f"[{r.layer}] {r.reason}"
 
 
 def _verify_span(
     llm: LLM, span: str, sentence: str, *, statement: str = "",
-    labels: list[str] = (), around: str = "",
+    headings: list[str] = (), around: str = "",
     co_cited: list[CoCited] = (), claim_id: Optional[int] = None,
 ) -> tuple[str, str]:
     """The LLM span check behind :func:`_verify_one`, on a raw span. Also the
     baseline the layered verifier is measured against. ``around``, the text
-    around the span, is only used to check the labels against."""
+    around the span, is only used to check the labels against. The model sees
+    the labels of ``headings``, never their text."""
     system, user = VERIFY_SYSTEM, VERIFY_USER_TEMPLATE.format(span=span, sentence=sentence)
     evidence = ""
     if statement:
         evidence += f"\nThe statement the span is part of:\n---\n{statement}\n---\n"
-    if labels:
-        evidence += where_block(labels)
+    if where := where_block(headings):
+        evidence += where
         if around.strip() not in ("", span.strip(), statement.strip()):
             evidence += f"\nThe text around the span:\n---\n{around}\n---\n"
     if co_cited:
@@ -1366,8 +1367,8 @@ def _verify_span(
                      + "\n---\n".join(map(co_cited_text, co_cited)) + "\n---\n")
     if evidence:
         system = VERIFY_WITH_CONTEXT_SYSTEM
-        if labels or any(where for _, where in co_cited):
-            system += "\n\n" + LABELS_RULE + (VERIFY_AROUND_RULE if labels else "")
+        if any_label(headings, co_cited):
+            system += "\n\n" + LABELS_RULE + (VERIFY_AROUND_RULE if where else "")
         user = VERIFY_WITH_CONTEXT_USER_TEMPLATE.format(
             span=span, evidence=evidence, sentence=sentence)
     try:

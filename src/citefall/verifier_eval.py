@@ -38,7 +38,6 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable
 
-from .labels import labels
 from .verifier import (
     SUPPORTED, UNCERTAIN, UNSUPPORTED, VERDICTS, LayeredVerifier, VerifierResult,
     baseline_verdict, default_entailer,
@@ -109,8 +108,8 @@ def _predictor(name: str, llm) -> Callable[[dict], VerifierResult]:
         check = (LayeredVerifier(llm, entailer=default_entailer()) if name == "layered"
                  else LayeredVerifier(None)).verify
     return lambda p: check(
-        p["sentence"], p["span"], p.get("context", ""), labels(p.get("headings", ())),
-        [(c["span"], labels(c.get("headings", ()))) for c in p.get("co_cited", ())])
+        p["sentence"], p["span"], p.get("context", ""), p.get("headings", ()),
+        [(c["span"], c.get("headings", ())) for c in p.get("co_cited", ())])
 
 
 def evaluate(pairs: list[dict], name: str, llm=None) -> dict:

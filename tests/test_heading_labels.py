@@ -61,6 +61,21 @@ def add(store, name, text, *spans):
     ("Article 5 (repealed)", "article 5"),
     ("Art. 1, comma 2", "article 1"),
     ("Comma 2", "paragraph 2"),
+    # the code or law it is of
+    ("Art. 577 c.p.", "article 577"),
+    ("Art. 577 c.p. - Altre circostanze aggravanti", "article 577"),
+    ("Art. 577 cod. pen. – Ergastolo", "article 577"),
+    ("Art. 577 del codice penale", "article 577"),
+    ("Art. 192 c.p.p. Valutazione della prova", "article 192"),
+    ("Art. 192 del codice di procedura penale - Prova", "article 192"),
+    ("Art. 186 del codice della strada", "article 186"),
+    ("Art. 62 n. 2 c.p. - Provocazione", "article 62"),
+    ("Art. 12 comma 3 - Sanzioni", "article 12"),
+    ("Art. 3 della Costituzione", "article 3"),
+    ("Art. 18 della legge 20 maggio 1970, n. 300", "article 18"),
+    ("Art. 18 l. 300/1970 - Reintegrazione", "article 18"),
+    ("Article 5 of the Civil Code (fines of 5 euros)", "article 5"),
+    ("1. In breve", "section 1"),
     ("## v2 (released 2024-10, current)", "version 2 (v2)"),
     ("## Versione 2.1 - novità", "version 2.1 (v2.1)"),
     ("## Version 2 Released October 2024", "version 2 (v2)"),
@@ -82,15 +97,17 @@ def test_label(heading, label):
     "# Loans (max 6 books)", "# Parking permits", "Omicidio", "Part of the plan",
     # years, dates, times
     "## Policy 2022", "## Version 2024-10", "## Version 2024.1", "2024 Results",
-    "## 2024. Results", "12.10.2024 Update", "9.05 Opening", "Art. 3 Maggio",
+    "## 2024. Results", "12.10.2024 Update", "12. Maggio", "12. May", "9.05 Opening", "Art. 3 Maggio",
     # quantities
-    "# 14 Days to Return", "## 5 Things to know", "3.5 Million users", "2.5 GB Limit",
+    "# 14 Days to Return", "## 5 Things to know", "3.5 Million users", "2.5 GB Limit", "2.4 GHz band", "4.5 Stars",
     "Release 10 Days early", "1.000.000 users",
     # what the heading says about the number
     "Part 2 of 5", "Version 3 is no longer supported", "Version 3 Is No Longer Supported",
-    "Article 5 repealed", "Article 5 of the Convention",
+    "Article 5 repealed", "Art. 15 c.p. abrogato", "Art. 577 del codice penale abrogato",
+    "Art. 5 della legge è nullo", "Article 5 of the Convention is void",
+    "Article 5 of the contract",
     # more than one place, or another one
-    "Art. 5-7", "Art. 5, 6 e 7", "Art. 5 e 6", "v1 vs v2", "v1, v2 and v3", "v1/v2",
+    "Art. 5-7", "Art. 5, 6 e 7", "Art. 5 e 6", "Art. 5 e 6 c.p.", "v1 vs v2", "v1, v2 and v3", "v1/v2",
     "v1 - v2 migration", "Section 2.1 - 2.4", "Migrating from v1 to v2",
     "Corte di Cassazione (art. 62 n. 2 c.p.)",
     # not a division or a version
@@ -118,26 +135,30 @@ Clients of v1 were slower. Their page size was 50 items. The limit is 200 reques
 ### Zebra: 777
 Other text.
 
+Zebra underlined, 777
+---------------------
+Last text.
+
 ## Zebra fee of 777 euros for:
 
 - late returns
 - lost items
 """
 SPANS = ("Their page size was 50 items.", "The limit is 200 requests.", "late returns",
-         "Other text.")
+         "Other text.", "Last text.")
 
 
 @pytest.mark.parametrize("layered", [False, True])
 def test_no_prompt_shows_a_heading(store, layered):
     ids = add(store, "limits.md", LIMITS, *SPANS)
     llm = FakeLLM("Pages had some items [claim:1]. It is bounded [claim:2]. Returns [claim:3]. "
-                  "Other [claim:4]. All together [claim:1,2,3,4].")
+                  "Other [claim:4]. Last [claim:5]. All together [claim:1,2,3,4,5].")
     entailer = Entailer()
     query(store, llm, "widget", verifier=LayeredVerifier(llm, entailer) if layered else None)
-    assert len(llm.checks) == 4 + len(ids)
+    assert len(llm.checks) == 5 + len(ids)
     for text in [t for check in llm.checks for t in check] + entailer.premises:
         assert not [w for w in SECRET if w in text.lower()], text
-    assert len(entailer.premises) == (8 if layered else 0)
+    assert len(entailer.premises) == (10 if layered else 0)
     assert any("Where the span is: version 2 (v2)" in user for _, user in llm.checks)
     assert any("(from version 2 (v2))" in user for _, user in llm.checks)
 
@@ -169,26 +190,54 @@ def test_the_fidelity_check_still_reads_the_heading_introducing_a_list():
     assert "Not allowed" not in p.text + p.statement
 
 
+@pytest.mark.parametrize("text,found", [
+    ("Fines of 5 euros\n----------------\nPaid here.", ["Fines of 5 euros"]),
+    ("Doc\n===\n\nFees\n---\nPaid here.", ["Doc", "Fees"]),
+    ("Doc text.\n\n---\n\nPaid here.", []),                # a rule
+    ("Fee | Due\n--- | ---\n5 | 6\n\nPaid here.", []),       # a table
+    ("- item\n---\nPaid here.", []),
+    ("---\ntitle: x\n---\nPaid here.", []),                 # front matter
+    ("Two lines\nof text\n---\nPaid here.", []),
+    ("```\nx\n---\n```\nPaid here.", []),
+])
+def test_underlined_headings(text, found):
+    at = text.index("Paid here.")
+    p = passage(text, at, at + len("Paid here."))
+    assert p.headings == found
+    if found:
+        assert (p.statement, p.text) == ("", "Paid here.")
+
+
 # ---------- a fact only a heading states is no evidence ----------
 
 @pytest.mark.parametrize("sentence,verdict", [
     ("In v2 it is per key.", "UNCERTAIN"),
     ("In version 2 it is per key.", "UNCERTAIN"),
     ("In version 3 it is per key.", "UNSUPPORTED"),
-    ("The limit is 777 requests per key.", "UNSUPPORTED"),
+    ("The limit is 777 requests per key.", "UNCERTAIN"),  # only the heading says so
+    ("The limit is 778 requests per key.", "UNSUPPORTED"),
 ])
 def test_deterministic_layer(store, sentence, verdict):
     text = "## v2 (777 requests)\n\nThe limit is per key."
     add(store, "a.md", text, "The limit is per key.")
     [result] = check_view(store, f"{sentence[:-1]} [claim:1].")
     assert result["verdict"] == verdict
+    assert ("only a heading states: 777" == result["reason"]) == ("777" in sentence)
+
+
+def test_a_model_is_not_asked_about_a_value_only_a_heading_states():
+    llm = FakeLLM()
+    r = LayeredVerifier(llm).verify("The limit is 777 per key.", "The limit is per key.", "",
+                                    ["## v2 (777 requests)"])
+    assert (r.verdict, r.layer, llm.checks) == ("UNCERTAIN", "deterministic", [])
 
 
 def test_fact_in_a_co_cited_heading(store):
     add(store, "a.txt", "Support answers by mail.", "Support answers by mail.")
     add(store, "b.md", "# Refunds: 14 days\n\nItems must be unused.", "Items must be unused.")
     text = "Support answers by mail within {} and items must be unused [claim:1,2]."
-    assert check_view(store, text.format("14 days"))[0]["verdict"] == "UNSUPPORTED"
+    assert check_view(store, text.format("14 days"))[0]["verdict"] == "UNCERTAIN"
+    assert check_view(store, text.format("15 days"))[0]["verdict"] == "UNSUPPORTED"
     assert check_view(store, text.format("reason"))[0]["verdict"] == "UNCERTAIN"
 
 

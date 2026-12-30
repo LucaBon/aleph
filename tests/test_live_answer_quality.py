@@ -340,8 +340,8 @@ def test_eval_baseline_reads_a_fragment_in_its_context():
 
 @pytest.mark.parametrize("sentence,verdict", [
     ("A late return costs 15% [claim:2].", "UNCERTAIN"),  # left to the LLM
-    # right, but only the title says 12, and a policy's number is no label
-    ("Under policy 12, a late return costs 15% [claim:2].", "UNGROUNDED"),
+    # only the title says 12, and a policy's number is no label
+    ("Under policy 12, a late return costs 15% [claim:2].", "UNCERTAIN"),
     ("A late return costs 40% [claim:2].", "UNGROUNDED"),
     ("Under policy 13, a late return costs 15% [claim:2].", "UNGROUNDED"),
     ("A late return costs 15 euros [claim:2].", "UNGROUNDED"),

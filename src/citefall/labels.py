@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import re
 
-from .fidelity import _MAIN_VERB, _MONTH_RE, _SCALES, _UNITS
+from .fidelity import _MAIN_VERB, _MONTHS, _SCALES, _UNITS
 
 _ROMAN = r"[IVXLC]+"
 # "62", "62-bis", "62 bis", "416-bis.1", "12a", "3.2"
@@ -47,16 +47,31 @@ _PLACES = [(kind, re.compile(rf"(?<!\w)(?i:{words})\s*(?P<id>{ident})(?!\w)"))
            for kind, (words, ident) in _KINDS.items()]
 # "3.2 Payment", "3. Payment", "3.2 - Payment"; not "5 Things to know"
 _NUMBERED = re.compile(r"(?P<id>\d{1,3}(?:\.\d{1,3})+(?=[.):\s])|\d{1,3}(?=[.)]\s))(?=\W*[^\W\d_])")
+# The code or law an article is of, and a finer place in it: "Art. 577 c.p.",
+# "Art. 62 n. 2 cod. pen.", "Art. 5 della legge n. 300/1970", "Article 5 of the Convention".
+_OF_LAW = re.compile(
+    r"(?:,?\s+(?i:comma|co\.|n\.|lett\.)\s*[\w-]+){0,2}"
+    r"(?:\s+(?i:(?:(?:del|della|dello|of(?:\s+the)?)\s+|dell['’]\s*)?(?:"
+    r"c\.?\s?[pc]\.?(?:\s?[pc]\.?)?"
+    r"|cod(?:\.|ice\b)(?:\s*(?:di\s+)?proc(?:\.|edura\b))?(?:\s*(?:pen|civ)(?:\.|[ai]le\b))?"
+    r"(?:\s+del(?:la)?\s+\w+)?"
+    r"|cost(?:\.|ituzione\b)"
+    r"|(?:legge|l\.|decreto(?:[-\s]legge|\s+legislativo)?|d\.\s?l(?:gs)?\.|d\.\s?p\.\s?r\.)"
+    r"(?:\s*\d{1,2}\s+[a-z]+\s+\d{4},?)?(?:\s*(?:n\.\s*)?\d+(?:/\d+)?(?:\s+del\s+\d{4})?)?"
+    r"))|\s+(?:(?:del|della|dello|of(?:\s+the)?)\s+|dell['’]\s*)[A-ZÀ-Ý]\w*(?:\s+[A-ZÀ-Ý]\w*)*"
+    r")?(?!\w)")
 # "1.2.0", "[1.2.0] - 2024-05-01"
 _BARE_VERSION = re.compile(r"\[?v?(?P<id>\d+\.\d+\.\d+(?:-[a-z]+[.\d]*)?)(?!\w|\.\d)\]?(?=\s*(?:$|[-–—(]))")
 
+_MONTH = re.compile(rf"(?:{'|'.join(_MONTHS)})\b", re.IGNORECASE)
 _YEAR = re.compile(r"(?:19|20)\d\d")
 # What may separate a label from the rest of its heading.
 _SEPARATOR = re.compile(r"\s*(?:$|[\])]*[.:;,|)\]-](?=[\s(]|$)|[(\[]|[–—](?!\d))[\s\W]*")
 # After a label without a separator, these don't open its title.
 _NO_TITLE = re.compile(
     r"(?:and|or|vs|to|of|in|on|at|for|with|from|until|e|ed|o|a|al|di|del\w*|"
-    + "|".join(re.escape(u) for u in [*_UNITS, *_SCALES]) + r")\b", re.IGNORECASE)
+    + "|".join(re.escape(u) for u in [*_UNITS, *_SCALES])
+    + r"|[kmg]?hz|kb|cm|mm|ml|stars?|stelle)\b", re.IGNORECASE)
 
 
 def _is_place(kind: str, ident: str) -> bool:
@@ -89,18 +104,19 @@ def _opening(line: str) -> tuple[str, str] | None:
         if first is None:
             return None
         kind, ident, _, end = first
-    rest = line[end:]
+    rest = line[_OF_LAW.match(line, end).end():]
     if separator := _SEPARATOR.match(rest):
         # "Art. 5, 6", "v1, v2", "Section 2.1 - 2.4"
         after = rest[separator.end():]
         if (rest.lstrip().startswith(",") and after[:1].isdigit()
+                or _MONTH.match(after)  # "12. Maggio"
                 or re.fullmatch(r"[\d.]+", after) and not _YEAR.fullmatch(after)
                 or any(p[0] == kind and p[2] == 0 for p in _places(after))):
             return None
     else:
         title = rest.strip()
         if (not rest[0].isspace() or not title[0].isupper()
-                or _NO_TITLE.match(title) or _MAIN_VERB.match(title) or _MONTH_RE.match(title)
+                or _NO_TITLE.match(title) or _MAIN_VERB.match(title) or _MONTH.match(title)
                 or re.match(r"V\d", line)):  # "V8 Engines"
             return None
     return kind, ident

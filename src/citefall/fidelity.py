@@ -85,6 +85,7 @@ def _context_window_v2(
 _LIST_ITEM = re.compile(
     r"([ \t]*)(?:[-*+•–—]|\(?(?:\d{1,3}(?:[.-]\w{1,10})*|[a-zA-Z]|[ivxIVX]{1,5})[.)])[ \t]+")
 _MD_HEADING = re.compile(r"(#{1,6})[ \t]+\S")
+_UNDERLINE = re.compile(r" {0,3}(?:={2,}|-{2,})")
 # Unlike _SENTENCE_BREAK, doesn't stop at "art. 5" or "e.g. this".
 _SENTENCE_START = re.compile(r"[.!?][\"')\]]*\s+(?=[\"'(\[]?[A-ZÀ-ÖØ-Þ])")
 _MAX_TITLE = 300
@@ -176,11 +177,12 @@ def _lines(text: str, end: int) -> list[tuple[int, str]]:
     return out
 
 
-def sections(text: str) -> list[tuple[int, list[str]]]:
-    """(offset, headings above it, outermost first) for each stretch of
-    ``text`` with its own headings: the Markdown ones, and for a document that
-    opens with a title line, that line. Verbatim; the first stretch has none."""
-    out: list[tuple[int, list[str]]] = [(0, [])]
+def _headings(text: str) -> list[tuple[int, int, list[str]]]:
+    """(start, end, path) of each heading of ``text``: the Markdown ones ("# x",
+    or a line of its own underlined with "===" or "---"), and for a document
+    that opens with a title line, that line. ``path`` is the heading and those
+    above it, outermost first, verbatim."""
+    out: list[tuple[int, int, list[str]]] = []
     path: list[tuple[int, str]] = []  # (level, line)
     fenced = False
     lines = _lines(text, len(text))
@@ -188,19 +190,33 @@ def sections(text: str) -> list[tuple[int, list[str]]]:
     for i, (offset, line) in enumerate(lines):
         if line.lstrip().startswith("```"):
             fenced = not fenced
-        m = None if fenced else _MD_HEADING.match(line)
         title = line.strip()
+        if fenced or not title:
+            continue
+        m = _MD_HEADING.match(line)
+        below = lines[i + 1][1] if i + 1 < len(lines) else None
+        alone = (not i or not lines[i - 1][1] or bool(out) and out[-1][1] == offset) and (
+            len(title) <= _MAX_TITLE and not _LIST_ITEM.match(line))
+        last = i
         if m:
-            path = [h for h in path if h[0] < len(m[1])] + [(len(m[1]), line)]
-        elif (i == first and i + 1 < len(lines) and not lines[i + 1][1]
-                and len(title) <= _MAX_TITLE and title[-1] not in ".:;,!?"
-                and not _LIST_ITEM.match(title)):
-            path = [(0, title)]
+            level = len(m[1])
+        elif (alone and below and _UNDERLINE.fullmatch(below)
+                and title[0] not in ">|" and not _UNDERLINE.fullmatch(line)):
+            level, last = 1 if "=" in below else 2, i + 1
+        elif i == first and below == "" and alone and title[-1] not in ".:;,!?":
+            level, line = 0, title
         else:
             continue
-        end = lines[i + 1][0] if i + 1 < len(lines) else len(text)
-        out.append((end, [h for _, h in path]))
+        path = [h for h in path if h[0] < level] + [(level, line)]
+        end = lines[last + 1][0] if last + 1 < len(lines) else len(text)
+        out.append((offset, end, [h for _, h in path]))
     return out
+
+
+def sections(text: str) -> list[tuple[int, list[str]]]:
+    """(offset, headings above it, outermost first) for each stretch of
+    ``text`` with its own headings (:func:`_headings`); the first has none."""
+    return [(0, []), *((end, path) for _, end, path in _headings(text))]
 
 
 def headings(text: str, pos: int) -> list[str]:
@@ -269,12 +285,6 @@ class Passage:
     span_start: int = 0  # offset of ``span``
 
     @property
-    def labels(self) -> list[str]:
-        """All a verifier may be told of the headings: where the text is."""
-        from .labels import labels
-        return labels(self.headings)
-
-    @property
     def _intro(self) -> str:
         """``lead_in`` without the lines that are headings ("## Not allowed:")."""
         return "\n".join(line for line in self.lead_in.split("\n")
@@ -325,10 +335,10 @@ def passage(text: str, start: int, end: int,
         lead_in = ""
     # A heading without a blank line around it isn't part of the sentence.
     lo, hi = min(lo, s_lo), max(hi, s_hi)
-    for below, _ in sections(text)[1:]:
+    for above, below, _ in _headings(text):
         if below <= start:
             lo, s_lo = max(lo, below), max(s_lo, below)
-        elif (above := text.rfind("\n", 0, below - 1) + 1) >= end:
+        elif above >= end:
             hi, s_hi = min(hi, above), min(s_hi, above)
     while s_lo < start and text[s_lo].isspace():
         s_lo += 1
