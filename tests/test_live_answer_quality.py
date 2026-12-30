@@ -516,6 +516,7 @@ def test_default_verifier_reads_headings_and_the_text_to_check_them(store, limit
     assert HEADINGS_RULE in system and Q.VERIFY_AROUND_RULE in system
     assert "# Limits\n## v2 (90 requests)" in user
     assert "Clients of v1 were slower." in user  # what contradicts the heading
+    assert "\nOnly a heading states: v2\n" in user
 
 
 def test_neighbouring_list_items_are_not_shown(store, policy):
@@ -576,6 +577,7 @@ def test_default_verifier_gets_the_rule_for_a_co_cited_heading(store, returns):
     assert len(llm.checks) == 2
     for system, user in llm.checks:
         assert "14 days to return" in user and HEADINGS_RULE in system
+        assert "\nOnly a heading states: 14\n" in user  # not the cited claims' IDs
     assert Q.VERIFY_AROUND_RULE not in llm.checks[0][0]  # no text around to speak of
 
 
@@ -676,6 +678,26 @@ def test_a_list_marker_is_not_a_fact(sentence, verdict):
     # nor does it take part in the check after an introduction
     assert LayeredVerifier(None).verify(
         sentence, span, span, introduction="Fees of 40%:").verdict == verdict
+
+
+def test_only_a_heading_states_is_said_of_facts_not_of_list_markers(store):
+    sid = store.add_source("rule.md", "# Rule 7 of 2019\n\nLate returns cost 15%. Lost ones cost 40%.\n")
+    text = store.get_source(sid)["content"]
+    for span in ("Late returns cost 15%.", "Lost ones cost 40%."):
+        at = text.index(span)
+        store.add_claim(sid, "refund", "p", "o", at, at + len(span), 0.9)
+    a, b = [r["id"] for r in store.conn.execute(
+        "SELECT id FROM claims WHERE source_id = ? ORDER BY id", (sid,))]
+
+    def hints(answer):
+        llm = FakeLLM(answer)
+        query(store, llm, "refunds", use_cache=False)
+        return [user.partition("Only a heading states: ")[2].split("\n")[0]
+                for _, user in llm.checks]
+
+    assert hints(f"Fees:\n6. lost [claim:{b}]\n7. late [claim:{a}]") == ["", "", ""]
+    # the introduction and the items read after it are told apart from the text
+    assert hints(f"Fees since 2019:\n6. lost [claim:{b}]\n7. late [claim:{a}]") == ["2019"] * 3
 
 
 def test_a_wrong_amount_over_uncited_items_is_flagged(store, policy):

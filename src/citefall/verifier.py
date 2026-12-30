@@ -217,12 +217,35 @@ def _strip_markers(text: str) -> str:
                      for n, line in enumerate(lines))
 
 
+def only_in_headings(sentence: str, span: str, context: str,
+                     headings: Sequence[str] = (),
+                     co_cited: Sequence[CoCited] = ()) -> tuple[list[dict], str]:
+    """The fidelity issues of ``sentence`` against everything it was given, and
+    a line for the prompt naming what only a heading states ("" if nothing):
+    models overlook that a value they were shown isn't in the text."""
+    text = "\n".join(t for t in [context, *(t for t, _ in co_cited)] if t)
+    all_headings = [*headings, *(h for _, hs in co_cited for h in hs)]
+    in_text = [i.to_dict() for i in check_fidelity(sentence, span, text)]
+    if not all_headings:
+        return in_text, ""
+    issues = [i.to_dict() for i in check_fidelity(
+        sentence, span, "\n".join([*all_headings, text]))]
+    values = [i["value"] for i in in_text if i not in issues]
+    return issues, f"\nOnly a heading states: {'; '.join(values)}\n" if values else ""
+
+
 def _strip_citations(sentence: str) -> str:
     return _CITATION.sub("", sentence).strip()
 
 
 def _normalize(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip().rstrip(".!?;:").strip().lower()
+
+
+def stated_text(sentence: str, introduction: str = "") -> str:
+    """What the sentence states, for the fidelity check: read after its
+    introduction, without citations and list markers."""
+    return "\n".join(_strip_citations(_strip_markers(t)) for t in (introduction, sentence) if t)
 
 
 class LayeredVerifier:
@@ -253,24 +276,20 @@ class LayeredVerifier:
         may be about other items, so there it is only a hint for the LLM.
         ``introduces_list`` marks a sentence that introduces a list itself;
         the passages are then those its items cite."""
-        words = _strip_citations(_strip_markers(sentence))
+        stated = stated_text(sentence, introduction)
+        words = stated_text(sentence)
         sentence = _strip_citations(sentence)
         whole = f"{introduction}\n{sentence}" if introduction else sentence
 
         # 1. deterministic. A list marker is no fact to check, but it stays in
-        # the comparison with the span: an item is not a restatement. Only a restatement of the whole span counts: any
-        # fragment can drop what scopes it ("It is false that ...",
-        # "Suppose ...").
+        # the comparison with the span: an item is not a restatement. Only a
+        # restatement of the whole span counts: any fragment can drop what
+        # scopes it ("It is false that ...", "Suppose ...").
         if _normalize(sentence) and _normalize(whole) == _normalize(span):
             return VerifierResult(SUPPORTED, "deterministic", "sentence restates the span")
-        whole = f"{_strip_markers(introduction)}\n{words}" if introduction else words
         evidence = "\n".join(t for t in [context, *(t for t, _ in co_cited)] if t)
         all_headings = [*headings, *(h for _, hs in co_cited for h in hs)]
-        in_text = [i.to_dict() for i in check_fidelity(whole, span, evidence)]
-        issues = in_text
-        if all_headings:
-            issues = [i.to_dict() for i in check_fidelity(
-                whole, span, "\n".join([*all_headings, evidence]))]
+        issues, hints = only_in_headings(stated, span, context, headings, co_cited)
         rejecting = [i for i in issues if _rejects(i)]
         if introduction and rejecting:
             rejecting = [i.to_dict() for i in check_fidelity(
@@ -282,7 +301,7 @@ class LayeredVerifier:
 
         # 2. entailment
         if self.entailer is not None:
-            scores = self.entailer.predict(evidence or span, whole)
+            scores = self.entailer.predict(evidence or span, stated)
             if scores.get("entailment", 0.0) >= self.entail_threshold:
                 return VerifierResult(
                     SUPPORTED, "entailment",
@@ -295,10 +314,6 @@ class LayeredVerifier:
         # 3. LLM
         if self.llm is None:
             return VerifierResult(UNCERTAIN, "none", "no layer could decide", issues)
-        hints = ""
-        only_in_heading = [i["value"] for i in in_text if i not in issues]
-        if only_in_heading:
-            hints = "\nOnly a heading states: " + "; ".join(only_in_heading) + "\n"
         if issues:
             hints += ("\nA lexical check noted (possibly harmless, e.g. a sentence "
                      "opener): " + "; ".join(i["message"] for i in issues) + "\n")

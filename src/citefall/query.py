@@ -25,7 +25,7 @@ from .log import log
 from .retrieval import Retriever, default_retriever
 from .verifier import (
     HEADINGS_RULE, LIST_ITEM_RULE, CoCited, co_cited_text, headings_block, list_marker,
-    with_introduction,
+    only_in_headings, stated_text, with_introduction,
 )
 
 # ---------------------------------------------------------------------------
@@ -252,7 +252,7 @@ VERIFY_INTRODUCTION_USER_TEMPLATE = """Passages the items cite:
 ---
 {passages}
 ---
-
+{hints}
 Introduction: {sentence}
 
 Verdict (JSON)."""
@@ -1475,6 +1475,7 @@ def _verify_span(
     """The LLM span check behind :func:`_verify_one`, on a raw span. Also the
     baseline the layered verifier is measured against. ``around``, the text
     around the span, is only used to check the headings against."""
+    stated = stated_text(sentence, introduction)
     sentence = with_introduction(sentence, introduction)
     system, user = VERIFY_SYSTEM, VERIFY_USER_TEMPLATE.format(span=span, sentence=sentence)
     evidence = ""
@@ -1491,6 +1492,8 @@ def _verify_span(
         system = VERIFY_WITH_CONTEXT_SYSTEM
         if headings or any(hs for _, hs in co_cited):
             system += "\n\n" + HEADINGS_RULE + (VERIFY_AROUND_RULE if headings else "")
+            evidence += only_in_headings(
+                stated, span, f"{statement}\n{around}", headings, co_cited)[1]
         user = VERIFY_WITH_CONTEXT_USER_TEMPLATE.format(
             span=span, evidence=evidence, sentence=sentence)
     if introduction:
@@ -1539,12 +1542,15 @@ def _check_introduction(
         verdict, reason = _LAYERED_TO_ASK[r.verdict], f"[{r.layer}] {r.reason}"
     else:
         system = VERIFY_INTRODUCTION_SYSTEM
+        (text, headings), *others = passages
         if any(headings for _, headings in passages):
             system += "\n\n" + HEADINGS_RULE
         if unit.introduction:
             system += "\n\n" + LIST_ITEM_RULE
         verdict, reason = _ask_verdict(llm, system, VERIFY_INTRODUCTION_USER_TEMPLATE.format(
             passages="\n---\n".join(map(co_cited_text, passages)),
+            hints=only_in_headings(
+                stated_text(unit.text, unit.introduction), text, "", headings, others)[1],
             sentence=with_introduction(unit.text, unit.introduction)), claim_ids=claim_ids)
     return Citation(
         sentence=unit.text, claim_ids=claim_ids, concept_ids=concept_ids, verdict=verdict,
