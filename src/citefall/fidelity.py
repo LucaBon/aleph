@@ -90,6 +90,80 @@ _SENTENCE_START = re.compile(r"[.!?][\"')\]]*\s+(?=[\"'(\[]?[A-ZÀ-ÖØ-Þ])")
 _MAX_TITLE = 300
 _MAX_SENTENCE = 2000
 
+# Abbreviations, by what may follow their full stop inside a sentence. English
+# or Italian words ("cost.", "sent.", "on.", "all.", "set.") are left out: they
+# really end sentences.
+# A title or a word that always announces something: never the last word.
+_BEFORE_ANYTHING = re.compile(
+    r"mrs?|ms|messrs|dr|prof|hon|rev|st|mt|dott|dott\.ssa|sigg?|sig\.ra|avv"
+    r"|vs|cfr?|viz|e\.g|i\.e|sez", re.IGNORECASE)
+# Announces a number: "art. 62", "No. 5", "approx. 50", "vol. II", "Dec. 2019".
+_BEFORE_NUMBER = re.compile(
+    r"artt?|nn?|nos?|nr|num|sect?|para?|pp?|pagg?|cc?|co|ch|vol|figg?|tab|reg|lett|vv?|ss?|ll?"
+    r"|approx|ca|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec|genn?|febbr?|giu|lug|ott|dic",
+    re.IGNORECASE)
+_DOTTED = re.compile(r"[^\W\d_](?:\.[^\W\d_]{1,4})*")  # "c.p", "d.lgs", "U.S", an initial
+_WORD_BEFORE = re.compile(r"[^\W\d_]+(?:\.[^\W\d_]+)*$")
+_OPENING_MARKS = re.compile(r"[\"'“‘«(\[]*")
+_NEXT_NUMBER = re.compile(r"[$€£]?\s?\d|(?!I\b)[IVXLC]+\b")
+
+
+def _ends_sentence(text: str, sentence_start: int, stop: re.Match) -> bool:
+    """Does ``stop``, a match of _SENTENCE_BREAK, end the sentence that starts
+    at ``sentence_start``?
+
+    Not every full stop does: "di cui all'art. 62 c.p. e non giustifica". But an
+    abbreviation can also be the last word ("ai sensi dell'art. 577 c.p. La
+    separazione ..."), so what follows decides. In doubt the sentence ends: a
+    neighbouring one can hide a wrong number or a missing negation.
+    """
+    pos = _OPENING_MARKS.match(text, stop.end()).end()
+    if "\n" in stop[0] and _LIST_ITEM.match(text, stop.end()):
+        return True
+    word = _WORD_BEFORE.search(text, max(sentence_start, stop.start() - 20), stop.start())
+    abbreviation = word[0] if word and stop[0][0] == "." else ""
+    following = re.compile(r"[^\W\d_]+").match(text, pos)
+    if following and following[0].islower():
+        # A capital opens a sentence, unless the text doesn't use them. After a
+        # mark it may not: 'See it. [authority.py](...)'.
+        first = re.compile(r"[^\W\d_]").search(text, sentence_start, stop.start())
+        capitals = first and first[0].isupper() and pos == stop.end()
+        return not (capitals or _DOTTED.fullmatch(abbreviation)
+                    or _BEFORE_ANYTHING.fullmatch(abbreviation)
+                    or _BEFORE_NUMBER.fullmatch(abbreviation)
+                    or abbreviation.lower() in {"etc", "ecc", "inc", "ltd", "corp", "jr", "sr"})
+    if _BEFORE_ANYTHING.fullmatch(abbreviation):
+        return False
+    if _NEXT_NUMBER.match(text, pos) and _BEFORE_NUMBER.fullmatch(abbreviation):
+        return False
+    # "D.L. 93/2013": such a number opens no sentence.
+    return not (_DOTTED.fullmatch(abbreviation) and re.compile(r"\d+/\d").match(text, pos))
+
+
+def _sentence(text: str, start: int, end: int) -> tuple[int, int]:
+    """Offsets of the sentence or sentences ``[start, end)`` is in, within its
+    paragraph and at most _MAX_SENTENCE long. Computed whenever a claim is read,
+    so it can change freely, unlike the stored :func:`context_window`."""
+    lo = text.rfind("\n\n", 0, start)
+    lo = 0 if lo < 0 else min(lo + 2, start)
+    hi = text.find("\n\n", end)
+    hi = len(text) if hi < 0 else hi
+    for stop in _SENTENCE_BREAK.finditer(text, lo, hi):
+        if not _ends_sentence(text, lo, stop):
+            continue
+        if stop.end() <= start:
+            lo = stop.end()
+        elif stop.end() >= end:
+            hi = stop.end()
+            break
+    budget = max(0, _MAX_SENTENCE - (end - start))
+    lo, hi = max(lo, start - budget // 2), min(hi, end + budget - budget // 2)
+    while lo < start and text[lo].isspace():
+        lo += 1
+    while hi > end and text[hi - 1].isspace():
+        hi -= 1
+    return lo, hi
+
 
 def _lines(text: str, end: int) -> list[tuple[int, str]]:
     """(offset, line) for the lines starting before ``end``."""
@@ -219,7 +293,7 @@ def passage(text: str, start: int, end: int,
     """The :class:`Passage` of ``text[start:end]``. ``window`` is the claim's
     stored context window, if it has one."""
     lo, hi = window or context_window(text, start, end)
-    s_lo, s_hi = context_window(text, start, end, radius=0, max_chars=_MAX_SENTENCE)
+    s_lo, s_hi = _sentence(text, start, end)
     lead_in, item = _list_item(text, start) or ("", None)
     if item:  # a list without blank lines is one "sentence": keep to the item
         s_lo, s_hi = min(start, max(s_lo, item[0])), max(end, min(s_hi, item[1]))
@@ -724,6 +798,86 @@ def _negation_of_list(lead_in: str) -> str | None:
     return None
 
 
+# ---------- "No, ..." as an answer ----------
+
+# "No, betrayal is not ...", "**No.** Il tradimento non ...": the answer to a
+# question. Not the determiner ("No refund is due"), nor "No. 5".
+_ANSWER_NO = re.compile(
+    r"\bno\b(?!\.\s*\d)[*_\"'”’»)]*\s*(?:[,.;:!]|[-–—](?=\s))[*_\"'”’»)]*\s*", re.IGNORECASE)
+_CLAUSE_START = re.compile(
+    r",(?!\d)|[;:—–(]|\b(?:and|or|but|while|whereas|e|ed|o|ma|bensì|mentre)\b", re.IGNORECASE)
+_BUT = re.compile(r"[;]|\b(?:but|while|whereas|ma|bensì|mentre)\b", re.IGNORECASE)
+_ANY_WORD = re.compile(r"\w")
+# "un delitto non colposo", "atti non previsti": the noun is qualified, nothing is
+# denied. Without the endings that verbs have too ("non merita", "non muta", "non arriva").
+_NON_ADJECTIVE = re.compile(
+    r"\s+\w{2,}(?:os[oaie]|iv[oie]|bil[ei]|at[oaie]|ut[oie]|it[oie])\b", re.IGNORECASE)
+
+
+def _denies(answer: str) -> bool:
+    """Does ``answer``, the sentence after "No,", deny something in its main
+    clause? Told by function words, as in :func:`_in_side_clause`, but here in
+    doubt it doesn't: "No, betrayal is a mitigating factor, not an excuse" may
+    be the wrong answer to "is it a mitigating factor?"."""
+    for neg in _NEGATION.finditer(answer):
+        at, end = neg.start(), neg.end()
+        if (_NOT_A_DENIAL.match(answer, end) or _LIMIT.match(answer, end)
+                or _WITHOUT.fullmatch(neg[0]) or _WHETHER_OR.search(answer, 0, at)
+                or _WITH_NO.search(answer, 0, at)
+                or neg[0].lower() == "non" and (
+                    _NON_NOUN.search(answer, 0, at) or _NON_ADJECTIVE.match(answer, end))):
+            continue
+        if _BUT.search(answer, 0, at):
+            return False
+        starts = list(_CLAUSE_START.finditer(answer, 0, at))
+        clause = starts[-1].end() if starts else 0
+        before = answer[clause:at]
+        if starts:
+            # "a crime and is not excused"
+            joined = starts[-1][0][0].isalpha() and all(
+                w.lower() in _LIGHT_WORDS for w in _TOKEN.findall(before))
+            # ", not an excuse", ", non una scusante"; but ", non integra"
+            after = _TOKEN.search(answer, end)
+            contrast = not _ANY_WORD.search(before) and (
+                neg[0].lower() == "not" or not after or after[0].lower() in _STOPWORDS)
+            if joined or contrast:
+                continue
+        # An earlier clause already affirms something: "the fee is due, and
+        # members are not fined".
+        bounds = [0, *(m.end() for m in starts)]
+        if any(_MAIN_VERB.search(answer, lo, hi)
+               and not _SIDE_CLAUSE.search(answer, lo, hi) and not _RELATIVE.search(answer, lo, hi)
+               for lo, hi in zip(bounds, bounds[1:])):
+            continue
+        # "... is due because it is not late", "..., which is not waived"
+        side = _SIDE_CLAUSE.search(before)
+        relative = _RELATIVE.match(before.lstrip())
+        if (side and _ANY_WORD.search(answer[:clause + side.start()])
+                or relative and _ANY_WORD.search(answer[:clause])):
+            continue
+        if not _in_side_clause(answer, neg):
+            return True
+    return False
+
+
+def _without_answer_no(claim: str) -> str:
+    """``claim`` without each "No," that answers a question and is followed by
+    a denial: it repeats that denial, and adds none of its own. Any other stays
+    and counts as a negation, since "No, X is Y" may contradict a source that
+    says X is Y, and what was asked isn't known here."""
+    out, pos = [], 0
+    for m in _ANSWER_NO.finditer(claim):
+        if m.start() < pos or not (_opens_sentence(claim, m.start())
+                                   or claim[:m.start()].rstrip().endswith(",")):
+            continue
+        lo = m.end()
+        hi = _sentence(claim, lo, lo + 1)[1] if lo < len(claim) else lo
+        if _denies(claim[lo:hi].split("\n")[0]):
+            out.append(claim[pos:m.start()])
+            pos = lo
+    return "".join(out) + claim[pos:]
+
+
 # ---------- a capital that only opens a sentence ----------
 
 # Closed-class words: they open sentences and hardly ever name anybody. Left out
@@ -912,12 +1066,13 @@ def check_fidelity(
     # A negated word the evidence doesn't contain can't be compared locally
     # (the predicate may say "non si applica" where the span says "esclusa");
     # then any negation in the evidence counts.
-    claim_neg = bool(_NEGATION.search(claim))
-    heads = [h for h in _negated_heads(claim) if _mentions(evidence, h)]
+    denials = _without_answer_no(claim)
+    claim_neg = bool(_NEGATION.search(denials))
+    heads = [h for h in _negated_heads(denials) if _mentions(evidence, h)]
     unmatched = [h for h in heads if not _negation_near(evidence, h)]
     if claim_neg and (unmatched if heads else not _NEGATION.search(evidence)):
         issues.append(FidelityIssue(
-            "negation", unmatched[0] if unmatched else _NEGATION.search(claim)[0],
+            "negation", unmatched[0] if unmatched else _NEGATION.search(denials)[0],
             "claim negates something the span and context don't", "added"))
     elif not claim_neg and (dropped := _negation_of_list(lead_in) or _first_negation(span)
                             or _negation_around(claim, f"{lead_in}\n", span, "")):
