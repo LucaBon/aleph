@@ -25,7 +25,7 @@ import math
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Optional, Protocol
+from typing import Optional, Protocol, Sequence
 
 from .citations import CITE_RE
 from .fidelity import check_fidelity, passage
@@ -49,6 +49,9 @@ def _rejects(issue: dict) -> bool:
         "sign", "word"}
 
 _CITATION = re.compile(rf"\s*{CITE_RE.pattern}")
+
+# A line opening with a list marker: its indentation, and the marker's number.
+_LIST_LINE = re.compile(r"([ \t]*)(?:[-*+•–]|(\d{1,3})[.)]|[a-zA-Z][.)])[ \t]+")
 
 
 @dataclass
@@ -135,6 +138,35 @@ Sentence: {sentence}
 Verdict (JSON)."""
 
 
+def list_marker(line: str, above: Sequence[str] = ()) -> Optional[re.Match]:
+    """The marker ``line`` opens with, if it is a list item (group 1 is its
+    indentation). ``above`` is the lines before it.
+
+    A number may be the text's own instead ("The fee is\\n90. Late returns"),
+    so below a line that breaks off only 1 opens an item, much as in Markdown,
+    or the number after that of an item above."""
+    m = _LIST_LINE.match(line)
+    if not m or not above or m[2] in (None, "1"):
+        return m
+    last = above[-1].strip()
+    if not last or last[-1] in ".:;!?*_]" or last[0] == "#":
+        return m
+    for before in reversed(above):
+        if not before.strip():
+            break
+        other = _LIST_LINE.match(before)
+        if other and other[2] and int(other[2]) == int(m[2]) - 1:
+            return m
+    return None
+
+
+def _strip_markers(text: str) -> str:
+    """``text`` without its list markers: their numbers state nothing."""
+    lines = text.splitlines()
+    return "\n".join(line[m.end():] if (m := list_marker(line, lines[:n])) else line
+                     for n, line in enumerate(lines))
+
+
 def _strip_citations(sentence: str) -> str:
     return _CITATION.sub("", sentence).strip()
 
@@ -158,14 +190,16 @@ class LayeredVerifier:
         self.contradict_threshold = contradict_threshold
 
     def verify(self, sentence: str, span: str, context: str = "") -> VerifierResult:
+        stated = _strip_citations(_strip_markers(sentence))
         sentence = _strip_citations(sentence)
 
         # 1. deterministic. Only a restatement of the whole span counts: any
         # fragment can drop what scopes it ("It is false that ...",
-        # "Suppose ...").
+        # "Suppose ..."). A list marker is no fact to check, but it stays in
+        # this comparison: an item read under its introduction restates nothing.
         if _normalize(sentence) and _normalize(sentence) == _normalize(span):
             return VerifierResult(SUPPORTED, "deterministic", "sentence restates the span")
-        issues = [i.to_dict() for i in check_fidelity(sentence, span, context)]
+        issues = [i.to_dict() for i in check_fidelity(stated, span, context)]
         rejecting = [i for i in issues if _rejects(i)]
         if rejecting:
             return VerifierResult(
