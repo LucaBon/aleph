@@ -735,6 +735,117 @@ def _negation_of_list(lead_in: str) -> str | None:
     return None
 
 
+# ---------- a capital that only opens a sentence ----------
+
+# Closed-class words: they open sentences and hardly ever name anybody. Left out
+# because they are also names or companies: will, may, do, so, down, next; su, ma,
+# mai, vi, ho, dalla, otto.
+_FUNCTION_WORDS = _STOPWORDS | (_AUXILIARIES - {"will", "may", "do"}) | set("""
+    all any both each every either neither no none nor not another other such same some
+    several many most much more few fewer less least only also even just never always often
+    he she we you they his her our their your my one ones there here nothing nobody
+    everyone everything anyone anything someone something
+    who whoever whom whose which whichever what whatever where wherever why how
+    about above across after against along alongside although amid among around because
+    before behind below beneath beside besides between beyond despite during except excluding
+    from given including inside instead into off once onto out outside over per
+    provided since than then though through throughout till together toward towards under
+    unless unlike until up upon via whenever whereas whether while with within without yet
+    therefore thus however moreover furthermore otherwise nevertheless nonetheless hence
+    accordingly consequently meanwhile additionally finally
+    first second third last previous subsequent following further additional certain
+    various two three four five six seven eight nine ten
+
+    avere aver avendo essere essendo sia siano sarà saranno fu furono può possono deve devono
+    va vanno
+    ad al allo alla alle agli ai dello delle degli nello nelle nei negli
+    dal dallo dalle dai dagli sul sullo sulla sulle sui sugli in tra fra senza contro verso presso
+    mediante tramite entro oltre dopo fino sino tranne eccetto nonostante malgrado
+    sotto sopra dentro fuori attraverso insieme
+    quando qualora poiché perché siccome sebbene benché affinché finché mentre laddove ove c
+    come anche inoltre tuttavia però quindi pertanto dunque infine invece né neppure nemmeno
+    neanche nonché
+    chi chiunque cosa cui quale quali qualunque qualsiasi quanto quanti quante quanta
+    ogni ognuno ognuna ciascun ciascuno ciascuna nessun nessuno nessuna alcun alcuno alcuna
+    alcuni alcune niente nulla qualcuno tutti tutte tutto tutta entrambi entrambe
+    altri altre altro altra
+    molti molte pochi poche diversi diverse vari varie tale tali stesso stessa stessi stesse
+    questo questa questi queste quello quella quelli quelle quel quei quegli ciò
+    esso essa essi esse egli loro suo sua suoi ci ne non più meno solo soltanto già ancora
+    sempre così precedente precedenti successivo successiva successivi successive
+    seguente seguenti ulteriore ulteriori da od ovvero oppure due tre quattro cinque sei
+    sette nove dieci
+""".split())
+# Prepositions that are also names: only before what a preposition takes. So
+# "Durante la paga" is missed; "Salvo", a common first name, isn't.
+_OR_A_NAME = re.compile(
+    r"(?:prior\s+to|salvo\s+(?:che|quanto)\b"
+    r"|(?:durante|secondo|prima|dove)\s+(?:(?:il|lo|la|i|gli|le|un|uno|una"
+    r"|che|quanto|di|del|dello|della|dei|degli|delle)\b|(?:l|un|dell)['’]))", re.IGNORECASE)
+# Endings of Italian verbs that no name was found to have ("costituisce",
+# "stabiliscono", "applicarono", "prevedrebbe", "trattandosi"), checked against
+# lists of first names, surnames and cities. Others end names too: "-ando"
+# (Fernando), "-are" (Cesare), "-ano" (Stefano), "-ersi" (Roversi), and in
+# English "-ing" (Boeing), "-ed" (Alfred), "-s" (Williams).
+_VERB_ENDING = re.compile(r"\w{2,}(?:isc(?:e|ono)|[aei]rono|rebbe(?:ro)?|[ae]ndosi)")
+# What follows a verb, and not a name: "Raises *the* fee", "Prevede *un*
+# limite". Not "la", "lo", "gli", "le", "l'", which may be pronouns ("Marco *la*
+# paga"), nor "a" ("Marco *a* Roma").
+_DETERMINER = re.compile(
+    r"\s+(?:(?:the|an|any|its|their|his|her|our|your|il|i|un|uno|una)\s+|un['’])"
+    r"(?P<next>[\w'’-]+)(?:\s+(?P<then>[\w'’-]+))?")
+_CONTRACTION = re.compile(
+    r"\w+n['’]t|(?:i|you|he|she|it|we|they|there|who|what)['’](?:re|ll|ve|m|d)"
+    r"|(?:c|com|dov|quand|quest|quell|tutt|anch|dev)['’]\w+")
+# "Anthropic *the* following *year* ...", "Marco *il* 5 *maggio* ..."
+_TIME = re.compile(
+    r"\d.*|days?|weeks?|months?|quarters?|years?|time|night|morning|evening|\w{3,6}day"
+    r"|giorn[oi]|settiman[ae]|mes[ei]|trimestre|semestre|ann[oi]|tempo|primo|mattin[oa]|sera"
+    r"|lunedì|martedì|mercoledì|giovedì|venerdì|sabato|" + "|".join(_MONTHS), re.IGNORECASE)
+
+# What may stand between a break and the sentence it opens: quotes, Markdown
+# emphasis, a list marker.
+_OPENING = r"[\s\"'“”‘’«»(\[*_`]*"
+_OPENS_SENTENCE = re.compile(
+    r"(?:^|\n|(?P<stop>\S*)[.!?…:][\"'”’»)\]*_]*\s)"
+    rf"(?:{_OPENING}{_LIST_ITEM.pattern})?{_OPENING}$")
+# A full stop after one of these, or after an initial, ends no sentence.
+_ABBREVIATION = re.compile(
+    r"(?:\W*|.*[\W_])(?:[^\W\d_]|mrs?|ms|dr|prof|st|jr|sr|vs|no|inc|corp|co|ltd|dept"
+    r"|sigg?|sig\.ra|dott|dott\.ssa|avv|ing|geom|rag|on|art|artt|cass|cost|cod|pen|civ|proc|sez|sent|cfr|pag|spett)",
+    re.IGNORECASE)
+
+
+def _opens_sentence(text: str, pos: int) -> bool:
+    before = text[max(0, pos - 80):pos]
+    m = _OPENS_SENTENCE.search(before)
+    return bool(m) and not (m["stop"] and before[m.end("stop")] == "."
+                            and _ABBREVIATION.fullmatch(m["stop"]))
+
+
+def _only_opens_sentence(claim: str, m: re.Match, word: str) -> bool:
+    """Is ``word``, matched at ``m``, capitalized because it opens a sentence,
+    and not because it is a name?
+
+    A name can open a sentence too ("Anthropic raised the fee"), so its place
+    isn't enough: the word must be one that can't be a name there, a function
+    word or a verb. A common noun isn't excused: as the subject of a sentence,
+    one the source doesn't have may be the wrong one, and many are names too
+    ("Rosa", "Case"). In doubt the word counts as a name, since a needless
+    review costs less than a missed wrong name.
+    """
+    if any(c.isupper() for c in word[1:]) or not _opens_sentence(claim, m.start()):
+        return False  # "ISTAT", "OpenAI"
+    low = word.lower()
+    if (low in _FUNCTION_WORDS or _VERB_ENDING.fullmatch(low) or _CONTRACTION.fullmatch(low)
+            or _OR_A_NAME.match(claim, m.start())):
+        return True
+    after = _DETERMINER.match(claim, m.end())
+    return bool(after) and not (  # "Alexander the Great", "Marco il fornaio paga ..."
+        after["next"][0].isupper() or _MAIN_VERB.fullmatch(after["then"] or "")
+        or any(_TIME.fullmatch(after[w] or "") for w in ("next", "then")))
+
+
 def _is_year(raw: str) -> bool:
     return raw.isdigit() and len(raw) == 4 and 1000 <= int(raw) <= 2099
 
@@ -749,9 +860,11 @@ def check_fidelity(
     ``lead_in`` introduces the list the span is an item of: a negation in it
     that denies the items (:func:`_negation_of_list`) counts as if the span
     itself were negated, any other only if the claim repeats the word it
-    denies. ``around`` is the span's
-    sentence before and after it: a negation there counts only if it denies
-    what the claim says (:func:`_negation_around`).
+    denies. ``around`` is the span's sentence before and after it: a negation
+    there counts only if it denies what the claim says (:func:`_negation_around`).
+
+    A capitalized word counts as an entity, unless it is only capitalized
+    because it opens a sentence (:func:`_only_opens_sentence`).
     """
     issues: list[FidelityIssue] = []
     evidence = f"{span}\n{context}" if context else span
@@ -843,6 +956,8 @@ def check_fidelity(
         if low in _STOPWORDS or low in _MONTHS or low in seen:
             continue
         if not re.search(rf"(?<!\w){re.escape(low)}(?!\w)", evidence_lower):
+            if _only_opens_sentence(claim, m, tok):
+                continue  # not "seen": the same word may name something later
             seen.add(low)
             issues.append(FidelityIssue(
                 "entity", tok, f"entity {tok!r} not found in span or context"))
