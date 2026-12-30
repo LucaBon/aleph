@@ -17,7 +17,7 @@ from .ingest import ingest_file, ingest_paths
 from .query import query, QueryResult, Citation
 from .lint import lint, resolve_by_recency, resolve_by_source_date
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = [
     "Store", "LLM", "GeminiLLM", "make_llm",
     "ingest_file", "ingest_paths",
