@@ -4,15 +4,19 @@ flagged, and the answer isn't in the question's language."""
 from __future__ import annotations
 
 import importlib
+import re
 
 import pytest
+from hypothesis import given, settings, strategies as st
 
 from citefall.db import Store
 from citefall.fidelity import headings, passage
 from citefall.ingest import _locate_joined_quote, ingest_file
 from citefall.query import _parse_citations, _split_answer, query
 from citefall.retrieval import FTSRetriever, HeadingRetriever, KeywordRetriever, default_retriever
-from citefall.verifier import LayeredVerifier, baseline_verdict
+from citefall.verifier import (
+    LayeredVerifier, _strip_citations, _strip_markers, baseline_verdict,
+)
 
 Q = importlib.import_module("citefall.query")  # the package exports the function
 
@@ -275,11 +279,84 @@ def test_headings_find_only_live_claims(store, policy):
     # an uncited item is checked with a cited one, as when a list was one sentence
     ("Fees:\n- late\n- sent [claim:3]\n- lost", [("Fees:\n- late\n- sent [claim:3]\n- lost", [])]),
     ("It is 15% [claim:2].\n- or 90%", [("It is 15% [claim:2].\n- or 90%", [])]),
+    # and takes along what introduces it, wherever it is joined: to the next
+    # item of the outer list,
+    ("Fees:\n- 90% if:\n  - late\n- lost: 40% [claim:4]\n- sent: 15% [claim:3]",
+     [("Fees:\n- 90% if:\n  - late\n- lost: 40% [claim:4]", []),
+      ("Fees:\n- sent: 15% [claim:3]", [])]),
+    # two levels up,
+    ("Fees:\n- 90%:\n  1. if:\n     - late\n     - sent\n- lost: 40% [claim:4]",
+     [("Fees:\n- 90%:\n  1. if:\n    - late\n    - sent\n- lost: 40% [claim:4]", [])]),
+    # to an item further in, whose introduction it must not seem to be under,
+    ("Fees:\n- late\n- 90%:\n  - lost [claim:4]",
+     [("Fees:\n- late\n- 90%:\n  - lost [claim:4]", [])]),
+    # to the one before, when nothing follows,
+    ("Fees:\n- lost: 40% [claim:4]\n- 90% if:\n  - late",
+     [("Fees:\n- lost: 40% [claim:4]\n- 90% if:\n  - late", [])]),
+    # with what the introduction cites as evidence,
+    ("Fees:\n- 15% [claim:2] if:\n  - late\n- lost: 40% [claim:4]",
+     [("Fees:\n- 15% [claim:2] if:", []),
+      ("Fees:\n- 15% if:\n  - late\n- lost: 40% [claim:4]", [2])]),
+    # but the last of an inner list to one it shares the introduction with
+    ("Fees:\n- 15% if:\n  - late [claim:2]\n  - sent\n- lost: 40% [claim:4]",
+     [("Fees:\n15% if:\n- late [claim:2]\n- sent", []), ("Fees:\n- lost: 40% [claim:4]", [])]),
+    ("Fees [claim:1]:\n- late\n- sent", [("Fees [claim:1]:\n- late\n- sent", [])]),
+    ("Fees:\n- 15% [claim:2] if:\n  - late", [("Fees:\n- 15% [claim:2] if:\n  - late", [])]),
+    # an item without text introduces nothing
+    ("- 90%:\n  - \n- lost [claim:4]", [("- 90%:\n- lost [claim:4]", [])]),
+    # a number put first by a line break is no marker, and a marker isn't
+    # made to look like one by the line it comes to stand below
+    ("The fee is\n90) if late [claim:2]", [("The fee is\n90) if late [claim:2]", [])]),
+    ("Fees\n1. late [claim:2]\n2. sent [claim:3]",
+     [("Fees\n1. late [claim:2]", []), ("Fees\n\n2. sent [claim:3]", [])]),
 ])
 def test_split_answer(answer, expected):
     units = [u for u in _split_answer(answer) if _parse_citations(u[0])]
     assert units == expected
     assert sorted(r for s, _ in units for r in _parse_citations(s)) == sorted(_parse_citations(answer))
+
+
+@st.composite
+def list_answers(draw):
+    """An answer that is one nested list, and the names of the lines each item
+    is under. Every line has its own name, and no digits but its marker's."""
+    lines, under, cited = [], {}, []
+
+    def line(prefix, above, opens):
+        name = "x" + "".join(chr(ord(c) + 49) for c in str(len(lines))) + "x"
+        cites = draw(st.booleans())
+        if cites:
+            cited.append(len(cited) + 1)
+        lines.append(prefix + name + (f" [claim:{cited[-1]}]" if cites else "")
+                     + (":" if opens and (cites or draw(st.booleans())) else ""))
+        under[name] = above
+        return name
+
+    def items(depth, above):
+        style = draw(st.sampled_from(["-", "*", "#.", "#)"]))
+        for n in range(1, draw(st.integers(1, 3)) + 1):
+            opens = depth < 3 and draw(st.booleans())
+            name = line("    " * depth + style.replace("#", str(n)) + " ", above, opens)
+            if opens:
+                items(depth + 1, [*above, name])
+
+    items(0, [line("", [], True)] if draw(st.booleans()) else [])
+    return "\n".join(lines), under, cited
+
+
+@settings(deadline=None)
+@given(list_answers())
+def test_no_text_of_a_list_goes_unchecked(case):
+    answer, under, cited = case
+    checked = [t for t, _ in _split_answer(answer) if _parse_citations(t)]
+    assert sorted(i for t in checked for _, i in _parse_citations(t)) == cited
+    for text in checked:
+        assert not re.search(r"\d", _strip_citations(_strip_markers(text)))
+        names = re.findall(r"x\w+x", text)
+        for k, name in enumerate(names):  # each below all that introduces it
+            assert set(under[name]) <= set(names[:k])
+    if cited:
+        assert {n for t in checked for n in re.findall(r"x\w+x", t)} == set(under)
 
 
 # ---------- the default verifier ----------
@@ -351,6 +428,45 @@ def test_layered_verifier_reads_the_introduction_and_rejects_the_rest(
         store, policy, sentence, verdict):
     result = query(store, FakeLLM(sentence), "refunds", verifier=LayeredVerifier(None))
     assert [c.verdict for c in result.citations] == [verdict]
+
+
+@pytest.mark.parametrize("sentence,verdict", [
+    ("3. Late returns cost 15%.", "UNCERTAIN"),
+    ("Fees:\n3) Late returns cost 15%.", "UNCERTAIN"),
+    ("Fees\n1. late\n2. charged 15%", "UNCERTAIN"),
+    ("Fees\n\n2. charged 15%", "UNCERTAIN"),
+    ("2) late [claim:2]\n7) charged 15%", "UNCERTAIN"),
+    # only the marker is ignored
+    ("3. Late returns cost 90%.", "UNSUPPORTED"),
+    ("3. 90% is charged on late returns.", "UNSUPPORTED"),
+    ("90% is charged on late returns.", "UNSUPPORTED"),
+    ("3 late returns cost 15%.", "UNSUPPORTED"),
+    ("2.5 late returns cost 15%.", "UNSUPPORTED"),
+    ("The fee is\n90. Late returns cost 15%.", "UNSUPPORTED"),
+    ("- late returns cost\n90) or 15%", "UNSUPPORTED"),
+    ("1. Late returns cost\n90. Then 15%.", "UNSUPPORTED"),
+])
+def test_a_list_marker_is_not_a_fact(sentence, verdict):
+    span = "Late returns are charged 15%."
+    assert LayeredVerifier(None).verify(sentence, span, span).verdict == verdict
+
+
+def test_an_item_does_not_restate_the_span_under_a_wrong_introduction():
+    span = "late returns"
+    for item in ("- late returns", "3. late returns", "Never charged:\n3. late returns"):
+        assert LayeredVerifier(None).verify(item, span).verdict != "SUPPORTED"
+
+
+@pytest.mark.parametrize("intro", ["Fees:", "Fees"])
+def test_a_wrong_amount_over_uncited_items_reaches_the_verifiers(store, policy, intro):
+    answer = (f"{intro}\n1. 90% if:\n   - late\n2. lost: 40% [claim:4]\n"
+              "3. sent: 15% [claim:3]")
+    result = query(store, FakeLLM(answer), "refunds", verifier=LayeredVerifier(None))
+    assert [c.verdict for c in result.citations] == ["UNGROUNDED", "UNCERTAIN"]
+    llm = FakeLLM(answer)
+    query(store, llm, "refunds", use_cache=False)
+    assert "1. 90% if:\n  - late\n2. lost: 40% [claim:4]" in llm.checks[0][1]
+    assert "90%" not in llm.checks[1][1]
 
 
 # ---------- language ----------

@@ -163,6 +163,30 @@ def test_no_prompt_shows_a_heading(store, layered):
     assert any("(from version 2 (v2))" in user for _, user in llm.checks)
 
 
+@pytest.mark.parametrize("layered", [False, True])
+@pytest.mark.parametrize("answer", [
+    # uncited items and introductions are checked with a cited item (_split_answer)
+    "Some fees:\n\n1. Returns if:\n   - early\n   - late [claim:3]\n2. Pages [claim:1,2]\n3. More",
+    "They are due for:\n- anything\n- late returns [claim:3]",
+    "Due [claim:2] for:\n- pages [claim:1]\n- late returns [claim:3]\n- other",
+])
+def test_no_heading_with_the_introductions_of_an_answer(store, answer, layered):
+    add(store, "limits.md", LIMITS, *SPANS)
+    llm, entailer = FakeLLM(answer), Entailer()
+    query(store, llm, "widget", verifier=LayeredVerifier(llm, entailer) if layered else None)
+    assert llm.checks and bool(entailer.premises) == layered
+    for text in [t for check in llm.checks for t in check] + entailer.premises:
+        assert not [w for w in SECRET if w in text.lower()], text
+
+
+def test_a_list_marker_is_no_value_that_only_a_heading_states():
+    v = LayeredVerifier(None)
+    heading = ["# Rules: 7 cases"]
+    assert v.verify("Cases:\n7. late", "late", "late", heading).reason == "no layer could decide"
+    assert v.verify("There are 7 cases", "late", "late", heading).reason == (
+        "only a heading states: 7")
+
+
 def test_the_text_around_shows_when_it_is_about_another_version(store):
     add(store, "limits.md", LIMITS, *SPANS)
     llm = FakeLLM("In v2 the page size is 50 items [claim:1].")

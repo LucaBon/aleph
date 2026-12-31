@@ -24,7 +24,7 @@ from .llm import LLM
 from .log import log
 from .retrieval import Retriever, default_retriever
 from .verifier import (
-    LABELS_RULE, CoCited, any_label, co_cited_text, where_block,
+    LABELS_RULE, CoCited, any_label, co_cited_text, list_marker, where_block,
 )
 
 # ---------------------------------------------------------------------------
@@ -424,9 +424,57 @@ def _split_sentences(text: str) -> list[str]:
     return out
 
 
-# A Markdown list item, and a line holding only citations.
-_LIST_LINE = re.compile(r"([ \t]*)(?:[-*+•–]|\d{1,3}[.)]|[a-zA-Z][.)])[ \t]+")
+# A line holding only citations.
 _CITATIONS_LINE = re.compile(rf"^\s*(?:{CITE_RE.pattern}[\s.;,]*)+$")
+
+
+@dataclass(eq=False)
+class _Lead:
+    """A line of an answer that introduces a list."""
+    indent: int        # -1 for prose
+    marker: str        # "" for prose
+    text: str          # without citations
+    claims: list[int]  # what it cites
+
+
+@dataclass
+class _Part:
+    """A sentence of an answer, and its place in the lists it is in."""
+    text: str
+    under: list[_Lead] = field(default_factory=list)  # outermost first
+    lead: Optional[_Lead] = None  # what it is itself, if it introduces a list
+
+
+def _join_parts(parts: list[_Part]) -> tuple[str, list[int]]:
+    """``parts`` as one text to verify, with every line introducing a list that
+    one of them is in, and the claims those lines cite. The lines that all are
+    under come first; the others are items, with theirs indented below."""
+    shared = [x for x in parts[0].under if all(x in p.under for p in parts)]
+    written = [x.text for x in shared]
+    leads = list(shared)
+    claims = [c for x in shared for c in x.claims]
+
+    def write_item(text: str) -> None:
+        above = "\n".join(written).splitlines()
+        # set apart a number that would read as the end of the line above
+        if above and list_marker(text) and not list_marker(text, above):
+            written.append("")
+        written.append(text)
+
+    for part in parts:
+        depth = 0
+        for x in part.under:
+            if x in shared:
+                continue
+            if x not in leads:
+                leads.append(x)
+                claims += x.claims
+                write_item("  " * depth + x.marker + x.text)
+            depth += bool(x.marker)
+        write_item("  " * depth + part.text)
+        if part.lead:
+            leads.append(part.lead)
+    return "\n".join(written), claims
 
 
 def _split_answer(text: str) -> list[tuple[str, list[int]]]:
@@ -438,13 +486,15 @@ def _split_answer(text: str) -> list[tuple[str, list[int]]]:
 
     Each sentence comes with the claims cited by its introduction. The
     introduction is also a sentence itself when it has citations. An item with
-    no citation stays joined to the next one (the last to the previous), so
-    that it doesn't go unchecked."""
+    no citation stays joined to the next one (the last of a list to the
+    previous), so that it doesn't go unchecked, and takes along the lines
+    introducing it that the other item isn't under."""
     # 1. blocks: [indent or None for prose, marker, text]
     blocks: list[list] = []
     after_blank = False
-    for line in text.strip().splitlines():
-        marker = _LIST_LINE.match(line)
+    lines = text.strip().splitlines()
+    for n, line in enumerate(lines):
+        marker = list_marker(line, lines[:n])
         if marker:
             blocks.append([len(marker[1]), marker[0].lstrip(), line[marker.end():]])
         elif blocks and (blocks[-1][0] is None or not after_blank or not line.strip()
@@ -453,45 +503,49 @@ def _split_answer(text: str) -> list[tuple[str, list[int]]]:
         else:
             blocks.append([None, "", line])
         after_blank = not line.strip()
+    blocks = [b for b in blocks if b[2].strip()]  # an empty item says nothing
 
-    # 2. sentences
-    out: list[tuple[str, list[int]]] = []
-    leads: list[tuple[int, str, list[int]]] = []  # (indent, text, claims cited)
-    waiting = ""   # uncited items not yet joined to a cited one
+    # 2. sentences: each a cited part, or prose, with the uncited items joined to it
+    out: list[list[_Part]] = []
+    leads: list[_Lead] = []
+    waiting: list[_Part] = []   # uncited items not yet joined to a cited one
     for n, (indent, marker, body) in enumerate(blocks):
-        opens_list = n + 1 < len(blocks) and blocks[n + 1][0] is not None and (
-            indent is None or blocks[n + 1][0] > indent)
-        ends_list = n + 1 == len(blocks) or blocks[n + 1][0] is None
+        below = blocks[n + 1][0] if n + 1 < len(blocks) else None  # None: no item
+        opens_list = below is not None and (indent is None or below > indent)
         parts = _split_sentences(body)
         if indent is None:
             leads = []
-            out += [(p, []) for p in parts]
+            out += [[_Part(p)] for p in parts]
         else:
-            leads = [x for x in leads if x[0] < indent]
-            intro = "\n".join(x[1] for x in leads)
-            claims = [c for x in leads for c in x[2]]
+            leads = [x for x in leads if x.indent < indent]
             for i, part in enumerate(parts):
                 if i == 0:
                     part = marker + part
                 if not _parse_citations(part):
                     if opens_list and i == len(parts) - 1:
                         break  # it introduces the items below it
-                    waiting += part + "\n"
+                    waiting.append(_Part(part, leads))
                     continue
-                out.append(("\n".join(t for t in (intro, waiting + part) if t), claims))
-                waiting = ""
-            if waiting and ends_list:
+                out.append([*waiting, _Part(part, leads)])
+                waiting = []
+            # The last items of a list go with the one before them, if it is in
+            # the same list or there is no other left to join them to.
+            if waiting and (below is None or below < indent and out
+                            and out[-1][-1].under == leads):
                 if out:
-                    out[-1] = (out[-1][0] + "\n" + waiting.strip(), out[-1][1])
-                waiting = ""
-        if opens_list and parts:
+                    out[-1] += waiting
+                waiting = []
+        if opens_list:
             refs = _parse_citations(parts[-1])
-            lead = re.sub(rf"\s*{CITE_RE.pattern}", "", parts[-1]).strip()
+            intro = re.sub(rf"\s*{CITE_RE.pattern}", "", parts[-1]).strip()
             # A cited full sentence before a list stands on its own.
-            if not refs or lead.endswith(":"):
-                leads.append((-1 if indent is None else indent, lead,
-                              [i for k, i in refs if k == "claim"]))
-    return out
+            if not refs or intro.endswith(":"):
+                lead = _Lead(-1 if indent is None else indent, marker, intro,
+                             [i for k, i in refs if k == "claim"])
+                leads = [*leads, lead]
+                if indent is None or refs:
+                    out[-1][-1].lead = lead
+    return [_join_parts(parts) for parts in out]
 
 
 def _parse_claim_ids(sentence: str) -> list[int]:
