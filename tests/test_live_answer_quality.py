@@ -361,10 +361,11 @@ def test_no_text_of_a_list_goes_unchecked(case):
 
 # ---------- the default verifier ----------
 
-def test_whole_statement_cited_alone_is_checked_as_before(store, policy):
-    llm = FakeLLM("Returns get the full price back [claim:1].")
-    query(store, llm, "refunds")
+def test_whole_statement_cited_alone_is_checked_as_before(store):
     span = "Whoever returns an item within 30 days gets the full price back."
+    add(store, store.add_source("plain.txt", span), span, span)  # no headings
+    llm = FakeLLM("Returns get the full price back [claim:1].")
+    query(store, llm, "buyer")
     assert llm.checks == [(Q.VERIFY_SYSTEM, Q.VERIFY_USER_TEMPLATE.format(
         span=span, sentence="Returns get the full price back [claim:1]."))]
 
@@ -375,7 +376,7 @@ def test_each_item_is_checked_against_its_own_claim_and_introduction(store, poli
     assert [c.claim_ids for c in result.citations] == [[2], [3]]
     for (system, user), span, other in zip(llm.checks, ("after 30 days", "by courier"),
                                            ("by courier", "after 30 days")):
-        assert system == Q.VERIFY_WITH_CONTEXT_SYSTEM
+        assert system.startswith(Q.VERIFY_WITH_CONTEXT_SYSTEM)
         assert "A fee of 15% applies if the item is returned:" in user
         assert "The fee is 15% if returned:" in user.split("Sentence:")[1]
         assert span in user and other not in user
@@ -415,7 +416,9 @@ def test_eval_baseline_reads_a_fragment_in_its_context():
 # ---------- the layered verifier ----------
 
 @pytest.mark.parametrize("sentence,verdict", [
-    ("Under policy 12, a late return costs 15% [claim:2].", "UNCERTAIN"),  # left to the LLM
+    ("A late return costs 15% [claim:2].", "UNCERTAIN"),  # left to the LLM
+    # only the title says 12, and a policy's number is no label
+    ("Under policy 12, a late return costs 15% [claim:2].", "UNCERTAIN"),
     ("A late return costs 40% [claim:2].", "UNGROUNDED"),
     ("Under policy 13, a late return costs 15% [claim:2].", "UNGROUNDED"),
     ("A late return costs 15 euros [claim:2].", "UNGROUNDED"),

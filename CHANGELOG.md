@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `ask` no longer flags a correct sentence for an article, section or version number that only a heading states. The verifier is told where a text is ("article 577", "version 2 (v2)"), computed from the headings above it, and never sees the headings: shown one, models took its amounts, dates and conditions for evidence. Where the text speaks of another version or article, the text wins. A topic, a year or a document's name that only a heading states isn't passed on, so a correct sentence naming one may still be flagged.
+- `--verifier layered` and `view-cache` follow the same rule. In 0.2.0 they read whole headings as if they were text. A number or date that only a heading states now makes them answer "uncertain", with the reason, without asking the model.
+- A heading with no blank line below it, or one introducing a list, no longer reaches a verifier as part of the text. Headings underlined with `===` or `---` are recognized as headings, by search too.
+- Library: `citefall.labels.labels`. `LayeredVerifier.verify` and `baseline_verdict` take `headings` and `co_cited`; don't put headings in `context`.
+
 ## 0.2.0
 
 `ask` finds more, checks lists and fragments of a sentence with what they need to be read with, and answers in the language of the question. Gemini models work besides Claude. Many defects are fixed in what depends on a retracted, superseded or aliased claim.

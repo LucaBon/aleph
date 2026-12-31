@@ -85,6 +85,7 @@ def _context_window_v2(
 _LIST_ITEM = re.compile(
     r"([ \t]*)(?:[-*+•–—]|\(?(?:\d{1,3}(?:[.-]\w{1,10})*|[a-zA-Z]|[ivxIVX]{1,5})[.)])[ \t]+")
 _MD_HEADING = re.compile(r"(#{1,6})[ \t]+\S")
+_UNDERLINE = re.compile(r" {0,3}(?:={2,}|-{2,})")
 # Unlike _SENTENCE_BREAK, doesn't stop at "art. 5" or "e.g. this".
 _SENTENCE_START = re.compile(r"[.!?][\"')\]]*\s+(?=[\"'(\[]?[A-ZÀ-ÖØ-Þ])")
 _MAX_TITLE = 300
@@ -176,11 +177,12 @@ def _lines(text: str, end: int) -> list[tuple[int, str]]:
     return out
 
 
-def sections(text: str) -> list[tuple[int, list[str]]]:
-    """(offset, headings above it, outermost first) for each stretch of
-    ``text`` with its own headings: the Markdown ones, and for a document that
-    opens with a title line, that line. Verbatim; the first stretch has none."""
-    out: list[tuple[int, list[str]]] = [(0, [])]
+def _headings(text: str) -> list[tuple[int, int, list[str]]]:
+    """(start, end, path) of each heading of ``text``: the Markdown ones ("# x",
+    or a line of its own underlined with "===" or "---"), and for a document
+    that opens with a title line, that line. ``path`` is the heading and those
+    above it, outermost first, verbatim."""
+    out: list[tuple[int, int, list[str]]] = []
     path: list[tuple[int, str]] = []  # (level, line)
     fenced = False
     lines = _lines(text, len(text))
@@ -188,19 +190,33 @@ def sections(text: str) -> list[tuple[int, list[str]]]:
     for i, (offset, line) in enumerate(lines):
         if line.lstrip().startswith("```"):
             fenced = not fenced
-        m = None if fenced else _MD_HEADING.match(line)
         title = line.strip()
+        if fenced or not title:
+            continue
+        m = _MD_HEADING.match(line)
+        below = lines[i + 1][1] if i + 1 < len(lines) else None
+        alone = (not i or not lines[i - 1][1] or bool(out) and out[-1][1] == offset) and (
+            len(title) <= _MAX_TITLE and not _LIST_ITEM.match(line))
+        last = i
         if m:
-            path = [h for h in path if h[0] < len(m[1])] + [(len(m[1]), line)]
-        elif (i == first and i + 1 < len(lines) and not lines[i + 1][1]
-                and len(title) <= _MAX_TITLE and title[-1] not in ".:;,!?"
-                and not _LIST_ITEM.match(title)):
-            path = [(0, title)]
+            level = len(m[1])
+        elif (alone and below and _UNDERLINE.fullmatch(below)
+                and title[0] not in ">|" and not _UNDERLINE.fullmatch(line)):
+            level, last = 1 if "=" in below else 2, i + 1
+        elif i == first and below == "" and alone and title[-1] not in ".:;,!?":
+            level, line = 0, title
         else:
             continue
-        end = lines[i + 1][0] if i + 1 < len(lines) else len(text)
-        out.append((end, [h for _, h in path]))
+        path = [h for h in path if h[0] < level] + [(level, line)]
+        end = lines[last + 1][0] if last + 1 < len(lines) else len(text)
+        out.append((offset, end, [h for _, h in path]))
     return out
+
+
+def sections(text: str) -> list[tuple[int, list[str]]]:
+    """(offset, headings above it, outermost first) for each stretch of
+    ``text`` with its own headings (:func:`_headings`); the first has none."""
+    return [(0, []), *((end, path) for _, end, path in _headings(text))]
 
 
 def headings(text: str, pos: int) -> list[str]:
@@ -269,6 +285,12 @@ class Passage:
     span_start: int = 0  # offset of ``span``
 
     @property
+    def _intro(self) -> str:
+        """``lead_in`` without the lines that are headings ("## Not allowed:")."""
+        return "\n".join(line for line in self.lead_in.split("\n")
+                         if not _MD_HEADING.match(line))
+
+    @property
     def outside_span(self) -> tuple[str, str]:
         """``sentence`` before and after the span."""
         at = self.span_start - self.sentence_start
@@ -278,14 +300,26 @@ class Passage:
     def statement(self) -> str:
         """The lead-in and the sentence the span is part of, or "" when the
         span already is that whole statement."""
-        text = "\n".join(t for t in (self.lead_in, self.sentence) if t)
+        text = "\n".join(t for t in (self._intro, self.sentence) if t)
         strip = " \t\n.;:,!?"
         return "" if text.strip(strip) == self.span.strip(strip) else text
 
     @property
+    def text(self) -> str:
+        """The lead-in and the neighbouring sentences, without the headings."""
+        return "\n".join(t for t in (self._intro, self.window) if t)
+
+    @property
+    def around(self) -> str:
+        """The neighbouring sentences, to check the labels against. Not for a
+        list item: its neighbours are the other items, about other cases."""
+        return "" if self.lead_in else self.window
+
+    @property
     def context(self) -> str:
-        """Everything: headings, lead-in, neighbouring sentences."""
-        return "\n".join(t for t in (*self.headings, self.lead_in, self.window) if t)
+        """Everything: headings, lead-in, neighbouring sentences. For the
+        fidelity checker only: never show a verifier a heading."""
+        return "\n".join(t for t in (*self.headings, self.text) if t)
 
 
 def passage(text: str, start: int, end: int,
@@ -299,10 +333,17 @@ def passage(text: str, start: int, end: int,
         s_lo, s_hi = min(start, max(s_lo, item[0])), max(end, min(s_hi, item[1]))
     if lead_in and lead_in in text[s_lo:s_hi]:
         lead_in = ""
+    # A heading without a blank line around it isn't part of the sentence.
+    lo, hi = min(lo, s_lo), max(hi, s_hi)
+    for above, below, _ in _headings(text):
+        if below <= start:
+            lo, s_lo = max(lo, below), max(s_lo, below)
+        elif above >= end:
+            hi, s_hi = min(hi, above), min(s_hi, above)
     while s_lo < start and text[s_lo].isspace():
         s_lo += 1
     return Passage(text[start:end], headings(text, start), lead_in,
-                   text[s_lo:s_hi].strip(), text[min(lo, s_lo):max(hi, s_hi)], s_lo, start)
+                   text[s_lo:s_hi].strip(), text[lo:hi].strip(), s_lo, start)
 
 
 # ---------- fidelity ----------

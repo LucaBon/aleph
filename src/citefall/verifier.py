@@ -29,6 +29,7 @@ from typing import Optional, Protocol, Sequence
 
 from .citations import CITE_RE
 from .fidelity import check_fidelity, passage
+from .labels import labels
 from .log import log
 
 SUPPORTED = "SUPPORTED"
@@ -123,6 +124,15 @@ Reply in JSON: {"verdict": "SUPPORTED" | "UNSUPPORTED" | "UNCERTAIN", "reason": 
 
 Judge only what the text says, not whether the sentence is true."""
 
+# Shared with ask's default verifier, for prompts that show a label
+# (:mod:`citefall.labels`).
+LABELS_RULE = """You may be told where in the source a text is: an article, a section, a
+version.
+- The sentence may name that place. It is evidence for nothing else.
+- The text is more precise: where it is about another article, section or
+  version, follow the text. A sentence that attributes it to the place against
+  the text is not supported."""
+
 VERIFY_LAYERED_USER_TEMPLATE = """Source span:
 ---
 {span}
@@ -132,10 +142,33 @@ Context around the span:
 ---
 {context}
 ---
-{hints}
+{where}{hints}
 Sentence: {sentence}
 
 Verdict (JSON)."""
+
+
+def where_block(headings: Sequence[str]) -> str:
+    """What a prompt says of the headings a span is under: their labels, and
+    nothing else ("" if none)."""
+    where = labels(headings)
+    return f"\nWhere the span is: {', '.join(where)}\n" if where else ""
+
+
+# Another passage the sentence cites: its text, and the headings it is under.
+CoCited = tuple[str, Sequence[str]]
+
+
+def co_cited_text(passage: CoCited) -> str:
+    """A co-cited passage as shown in a prompt: of its headings, only the
+    labels. With one, the prompt also needs :data:`LABELS_RULE`."""
+    text, headings = passage
+    where = labels(headings)
+    return f"(from {', '.join(where)})\n{text}" if where else text
+
+
+def any_label(headings: Sequence[str], co_cited: Sequence[CoCited]) -> bool:
+    return any(map(labels, [headings, *(h for _, h in co_cited)]))
 
 
 def list_marker(line: str, above: Sequence[str] = ()) -> Optional[re.Match]:
@@ -189,7 +222,14 @@ class LayeredVerifier:
         self.entail_threshold = entail_threshold
         self.contradict_threshold = contradict_threshold
 
-    def verify(self, sentence: str, span: str, context: str = "") -> VerifierResult:
+    def verify(self, sentence: str, span: str, context: str = "",
+               headings: Sequence[str] = (),
+               co_cited: Sequence[CoCited] = ()) -> VerifierResult:
+        """``context`` is the text around the span, without headings.
+        ``co_cited`` are the other passages the sentence cites, each with its
+        own headings. No model is shown a heading, only its label
+        (:mod:`citefall.labels`), and no layer takes one as evidence: a value
+        that only a heading states makes the verdict UNCERTAIN."""
         stated = _strip_citations(_strip_markers(sentence))
         sentence = _strip_citations(sentence)
 
@@ -199,16 +239,26 @@ class LayeredVerifier:
         # this comparison: an item read under its introduction restates nothing.
         if _normalize(sentence) and _normalize(sentence) == _normalize(span):
             return VerifierResult(SUPPORTED, "deterministic", "sentence restates the span")
-        issues = [i.to_dict() for i in check_fidelity(stated, span, context)]
+        where = labels(headings)
+        others = [co_cited_text(c) for c in co_cited]
+        evidence = "\n".join(t for t in [*where, context, *others] if t)
+        issues = [i.to_dict() for i in check_fidelity(stated, span, evidence)]
         rejecting = [i for i in issues if _rejects(i)]
         if rejecting:
+            above = [*headings, *(h for _, hs in co_cited for h in hs)]
+            if above and not any(_rejects(i.to_dict()) for i in check_fidelity(
+                    stated, span, "\n".join([*above, evidence]))):
+                return VerifierResult(
+                    UNCERTAIN, "deterministic", "only a heading states: "
+                    + ", ".join(i["value"] for i in rejecting), issues)
             return VerifierResult(
                 UNSUPPORTED, "deterministic",
                 "; ".join(i["message"] for i in rejecting), issues)
 
         # 2. entailment
         if self.entailer is not None:
-            scores = self.entailer.predict(context or span, sentence)
+            scores = self.entailer.predict(
+                evidence if context else "\n".join([*where, span, *others]), sentence)
             if scores.get("entailment", 0.0) >= self.entail_threshold:
                 return VerifierResult(
                     SUPPORTED, "entailment",
@@ -227,9 +277,11 @@ class LayeredVerifier:
                      "opener): " + "; ".join(i["message"] for i in issues) + "\n")
         try:
             result = self.llm.complete_json(
-                VERIFY_LAYERED_SYSTEM,
+                VERIFY_LAYERED_SYSTEM + (
+                    "\n\n" + LABELS_RULE if any_label(headings, co_cited) else ""),
                 VERIFY_LAYERED_USER_TEMPLATE.format(
-                    span=span, context=context or span, hints=hints, sentence=sentence),
+                    span=span, context="\n".join([context or span, *others]),
+                    where=where_block(headings), hints=hints, sentence=sentence),
                 max_tokens=256,
             )
         except Exception as e:
@@ -246,7 +298,9 @@ class LayeredVerifier:
         return VerifierResult(verdict, "llm", reason, issues)
 
 
-def baseline_verdict(llm, sentence: str, span: str, context: str = "") -> VerifierResult:
+def baseline_verdict(llm, sentence: str, span: str, context: str = "",
+                     headings: Sequence[str] = (),
+                     co_cited: Sequence[CoCited] = ()) -> VerifierResult:
     """The verifier ``ask`` uses by default, on the three-way scale. As in
     ``ask``, a span that is a fragment is read with the statement around it,
     here as far as ``context`` shows it:
@@ -255,7 +309,9 @@ def baseline_verdict(llm, sentence: str, span: str, context: str = "") -> Verifi
     from .query import _verify_span
 
     at = context.find(span)
-    statement = passage(context, at, at + len(span)).statement if span and at >= 0 else ""
-    verdict, reason = _verify_span(llm, span, sentence, statement=statement)
+    p = passage(context, at, at + len(span)) if span and at >= 0 else None
+    verdict, reason = _verify_span(
+        llm, span, sentence, statement=p.statement if p else "", headings=headings,
+        co_cited=co_cited, around=p.around if p else context)
     mapped = {"GROUNDED": SUPPORTED, "ERROR": UNCERTAIN}.get(verdict, UNSUPPORTED)
     return VerifierResult(mapped, "llm", reason)
