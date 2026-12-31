@@ -24,8 +24,8 @@ from .llm import LLM
 from .log import log
 from .retrieval import Retriever, default_retriever
 from .verifier import (
-    HEADINGS_RULE, LIST_ITEM_RULE, CoCited, co_cited_text, headings_block, list_marker,
-    only_in_headings, stated_text, with_introduction,
+    LABELS_RULE, LIST_ITEM_RULE, CoCited, any_label, co_cited_text, list_marker, where_block,
+    with_introduction,
 )
 
 # ---------------------------------------------------------------------------
@@ -220,12 +220,11 @@ Sentence: {sentence}
 Verdict (JSON)."""
 
 
-# Added to VERIFY_WITH_CONTEXT_SYSTEM, with HEADINGS_RULE, when there are headings.
+# Added to VERIFY_WITH_CONTEXT_SYSTEM, with LABELS_RULE, when the span has a label.
 VERIFY_AROUND_RULE = """
-- The text around the span, if given, is there to see what the span is about.
-  When it introduces another case than the heading ("in that case", "until
-  then"), the span is about that other case, and a sentence saying so is right.
-  A fact stated only there is not supported by this span."""
+- The text around the span, if given, is there to see what the span is about
+  ("in that case", "until then"). A fact stated only there is not supported by
+  this span."""
 
 
 # The line introducing a list, when it cites nothing itself (see _split_answer).
@@ -252,7 +251,7 @@ VERIFY_INTRODUCTION_USER_TEMPLATE = """Passages the items cite:
 ---
 {passages}
 ---
-{hints}
+
 Introduction: {sentence}
 
 Verdict (JSON)."""
@@ -468,13 +467,18 @@ _CITATIONS_LINE = re.compile(rf"^\s*(?:{CITE_RE.pattern}[\s.;,]*)+$")
 @dataclass(eq=False)
 class _Lead:
     """A line of an answer that introduces a list."""
-    indent: int
-    marker: str                  # "" for prose
+    indent: int        # -1 for prose
+    marker: str        # "" for prose
+    text: str          # without citations
+    refs: list[tuple[str, int]]  # what it cites
+
+
+@dataclass
+class _Part:
+    """A sentence of an answer, and its place in the lists it is in."""
     text: str
-    refs: list[tuple[str, int]]  # what it cites itself
-    under: list["_Lead"]         # the lines introducing the lists it is in
-    said_in: Optional["_Unit"]   # the sentence it is already part of, if any
-    units: list["_Unit"] = field(default_factory=list)  # the sentences in its list
+    under: list[_Lead] = field(default_factory=list)  # outermost first
+    lead: Optional[_Lead] = None  # what it is itself, if it introduces a list
 
 
 @dataclass
@@ -490,6 +494,44 @@ class _Unit:
     is_introduction: bool = False
 
 
+def _shared_leads(parts: list[_Part]) -> list[_Lead]:
+    """The lines introducing a list that all of ``parts`` are under."""
+    return [x for x in parts[0].under if all(x in p.under for p in parts)]
+
+
+def _join_parts(parts: list[_Part], apart: list[_Lead]) -> _Unit:
+    """``parts`` as one text to verify, with every line introducing a list that
+    one of them is in, and what those lines cite. The lines that all are under
+    come first, or are the ``introduction`` if they are to be checked
+    ``apart``; the others are items, with theirs indented below."""
+    shared = _shared_leads(parts)
+    written = [x.text for x in shared if x not in apart]
+    leads = list(shared)
+    evidence = [r for x in shared for r in x.refs]
+
+    def write_item(text: str) -> None:
+        above = "\n".join(written).splitlines()
+        # set apart a number that would read as the end of the line above
+        if above and list_marker(text) and not list_marker(text, above):
+            written.append("")
+        written.append(text)
+
+    for part in parts:
+        depth = 0
+        for x in part.under:
+            if x in shared:
+                continue
+            if x not in leads:
+                leads.append(x)
+                evidence += x.refs
+                write_item("  " * depth + x.marker + x.text)
+            depth += bool(x.marker)
+        write_item("  " * depth + part.text)
+        if part.lead:
+            leads.append(part.lead)
+    return _Unit("\n".join(written), "\n".join(x.text for x in shared if x in apart), evidence)
+
+
 def _split_answer(text: str) -> list[_Unit]:
     """The sentences of an answer as they are to be verified. Prose splits as
     in :func:`_split_sentences`. Each list item is a sentence of its own,
@@ -502,8 +544,8 @@ def _split_answer(text: str) -> list[_Unit]:
     a single sentence instead: the evidence would be the same.
 
     An item with no citation stays joined to the next one (the last of a list
-    to the previous), so that it doesn't go unchecked. It takes along the lines
-    introducing it that the other item isn't under."""
+    to the previous), so that it doesn't go unchecked, and takes along the
+    lines introducing it that the other item isn't under."""
     # 1. blocks: [indent or None for prose, marker, text]
     blocks: list[list] = []
     after_blank = False
@@ -518,38 +560,19 @@ def _split_answer(text: str) -> list[_Unit]:
         else:
             blocks.append([None, "", line])
         after_blank = not line.strip()
+    blocks = [b for b in blocks if b[2].strip()]  # an empty item says nothing
 
-    # 2. sentences, each with the leads it is under
-    out: list[tuple[_Unit, list[_Lead]]] = []
+    # 2. sentences: each a cited part, or prose, with the uncited items joined to it
+    out: list[list[_Part]] = []
     leads: list[_Lead] = []
-    waiting: list[tuple[str, list[_Lead]]] = []  # uncited items to join to a cited one
-
-    def join_waiting(unit: _Unit, under: list[_Lead]) -> str:
-        """The waiting items as they read next to ``unit``, each below those of
-        its leads that ``unit`` is neither under nor states itself."""
-        written: list[str] = []
-        done: list[_Lead] = []
-        for part, above in waiting:
-            depth = 0
-            for x in above:
-                if x in under or x.said_in is unit:
-                    continue
-                if x not in done:
-                    done.append(x)
-                    written.append("  " * depth + x.marker + x.text)
-                    unit.evidence += x.refs
-                depth += bool(x.marker)
-            written.append("  " * depth + part)
-        waiting.clear()
-        return "\n".join(written)
-
+    waiting: list[_Part] = []   # uncited items not yet joined to a cited one
     for n, (indent, marker, body) in enumerate(blocks):
         below = blocks[n + 1][0] if n + 1 < len(blocks) else None  # None: no item
         opens_list = below is not None and (indent is None or below > indent)
         parts = _split_sentences(body)
         if indent is None:
             leads = []
-            out += [(_Unit(p), []) for p in parts]
+            out += [[_Part(p)] for p in parts]
         else:
             leads = [x for x in leads if x.indent < indent]
             for i, part in enumerate(parts):
@@ -558,44 +581,45 @@ def _split_answer(text: str) -> list[_Unit]:
                 if not _parse_citations(part):
                     if opens_list and i == len(parts) - 1:
                         break  # it introduces the items below it
-                    waiting.append((part, leads))
+                    waiting.append(_Part(part, leads))
                     continue
-                unit = _Unit(part)
-                if waiting:
-                    unit.text = join_waiting(unit, leads) + "\n" + part
-                out.append((unit, leads))
-                for x in leads:
-                    x.units.append(unit)
-            # the last items of a list: with the one before them, if it is in
-            # the same list or there is nothing left to join them to
-            if waiting and out and (below is None or below < indent and out[-1][1] == leads):
-                unit, under = out[-1]
-                unit.text += "\n" + join_waiting(unit, under)
-            elif below is None:
-                waiting.clear()
-        if opens_list and parts:
+                out.append([*waiting, _Part(part, leads)])
+                waiting = []
+            # The last items of a list go with the one before them, if it is in
+            # the same list or there is no other left to join them to.
+            if waiting and (below is None or below < indent and out
+                            and out[-1][-1].under == leads):
+                if out:
+                    out[-1] += waiting
+                waiting = []
+        if opens_list:
             refs = _parse_citations(parts[-1])
-            lead = re.sub(rf"\s*{CITE_RE.pattern}", "", parts[-1]).strip()
+            intro = re.sub(rf"\s*{CITE_RE.pattern}", "", parts[-1]).strip()
             # A cited full sentence before a list stands on its own.
-            if not refs or lead.endswith(":"):
-                leads = [*leads, _Lead(
-                    -1 if indent is None else indent, marker, lead, refs, leads,
-                    out[-1][0] if indent is None or refs else None)]
+            if not refs or intro.endswith(":"):
+                lead = _Lead(-1 if indent is None else indent, marker, intro,
+                             refs)
+                leads = [*leads, lead]
+                if indent is None or refs:
+                    out[-1][-1].lead = lead
 
     # 3. introductions: joined to an only sentence, or apart from several
+    below: dict[_Lead, list[list[_Part]]] = {}
+    for parts in out:
+        for x in _shared_leads(parts):
+            below.setdefault(x, []).append(parts)
+    apart = [x for x, sentences in below.items() if len(sentences) > 1]
     units: list[_Unit] = []
-    for unit, above in out:
-        for x in above:
-            if len(x.units) > 1 and x.units[0] is unit and not x.refs:
-                items = [r for u in x.units for r in _parse_citations(u.text)]
+    for parts in out:
+        shared = _shared_leads(parts)
+        for n, x in enumerate(shared):
+            if x in apart and below[x][0] is parts and not x.refs:
+                refs = [r for ps in below[x] for p in ps for r in _parse_citations(p.text)]
                 units.append(_Unit(
-                    x.text, "\n".join(y.text for y in x.under),
-                    list(dict.fromkeys(items + [r for y in x.under for r in y.refs])),
+                    x.text, "\n".join(y.text for y in shared[:n]),
+                    list(dict.fromkeys(refs + [r for y in shared[:n] for r in y.refs])),
                     is_introduction=True))
-        unit.introduction = "\n".join(x.text for x in above if len(x.units) > 1)
-        unit.text = "\n".join([x.text for x in above if len(x.units) == 1] + [unit.text])
-        unit.evidence = [r for x in above for r in x.refs] + unit.evidence
-        units.append(unit)
+        units.append(_join_parts(parts, apart))
     return units
 
 
@@ -1423,7 +1447,7 @@ def query(
 
 def _co_cited(store: Store, claim_ids) -> list[CoCited]:
     """What the other claims cited by a sentence contribute as evidence: each
-    span, inside the statement it is part of, with the headings it falls under."""
+    span, inside the statement it is part of, with the headings it is under."""
     passages = [p for c in claim_ids if (p := store.get_passage(c)) is not None]
     return [(p.statement or p.span, p.headings) for p in passages]
 
@@ -1433,8 +1457,8 @@ def _verify_one(
     introduction: str = "",
 ) -> tuple[str, str]:
     """Verify a sentence against one cited claim's span, read in the statement
-    it is part of, under its headings, and together with the other claims the
-    sentence cites. A list item is read after its ``introduction``.
+    it is part of, with where it is in the source, and together with the other
+    claims the sentence cites. A list item is read after its ``introduction``.
 
     Returns (verdict, reason). Verdict is one of GROUNDED | PARTIAL | UNGROUNDED
     | ERROR. ERROR means the verifier itself couldn't decide (parse/API failure),
@@ -1474,15 +1498,15 @@ def _verify_span(
 ) -> tuple[str, str]:
     """The LLM span check behind :func:`_verify_one`, on a raw span. Also the
     baseline the layered verifier is measured against. ``around``, the text
-    around the span, is only used to check the headings against."""
-    stated = stated_text(sentence, introduction)
+    around the span, is only used to check the labels against. The model sees
+    the labels of ``headings``, never their text."""
     sentence = with_introduction(sentence, introduction)
     system, user = VERIFY_SYSTEM, VERIFY_USER_TEMPLATE.format(span=span, sentence=sentence)
     evidence = ""
     if statement:
         evidence += f"\nThe statement the span is part of:\n---\n{statement}\n---\n"
-    if headings:
-        evidence += headings_block(headings)
+    if where := where_block(headings):
+        evidence += where
         if around.strip() not in ("", span.strip(), statement.strip()):
             evidence += f"\nThe text around the span:\n---\n{around}\n---\n"
     if co_cited:
@@ -1490,10 +1514,8 @@ def _verify_span(
                      + "\n---\n".join(map(co_cited_text, co_cited)) + "\n---\n")
     if evidence:
         system = VERIFY_WITH_CONTEXT_SYSTEM
-        if headings or any(hs for _, hs in co_cited):
-            system += "\n\n" + HEADINGS_RULE + (VERIFY_AROUND_RULE if headings else "")
-            evidence += only_in_headings(
-                stated, span, f"{statement}\n{around}", headings, co_cited)[1]
+        if any_label(headings, co_cited):
+            system += "\n\n" + LABELS_RULE + (VERIFY_AROUND_RULE if where else "")
         user = VERIFY_WITH_CONTEXT_USER_TEMPLATE.format(
             span=span, evidence=evidence, sentence=sentence)
     if introduction:
@@ -1542,15 +1564,12 @@ def _check_introduction(
         verdict, reason = _LAYERED_TO_ASK[r.verdict], f"[{r.layer}] {r.reason}"
     else:
         system = VERIFY_INTRODUCTION_SYSTEM
-        (text, headings), *others = passages
-        if any(headings for _, headings in passages):
-            system += "\n\n" + HEADINGS_RULE
+        if any_label((), passages):
+            system += "\n\n" + LABELS_RULE
         if unit.introduction:
             system += "\n\n" + LIST_ITEM_RULE
         verdict, reason = _ask_verdict(llm, system, VERIFY_INTRODUCTION_USER_TEMPLATE.format(
             passages="\n---\n".join(map(co_cited_text, passages)),
-            hints=only_in_headings(
-                stated_text(unit.text, unit.introduction), text, "", headings, others)[1],
             sentence=with_introduction(unit.text, unit.introduction)), claim_ids=claim_ids)
     return Citation(
         sentence=unit.text, claim_ids=claim_ids, concept_ids=concept_ids, verdict=verdict,

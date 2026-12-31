@@ -29,6 +29,7 @@ from typing import Optional, Protocol, Sequence
 
 from .citations import CITE_RE
 from .fidelity import check_fidelity, passage
+from .labels import labels
 from .log import log
 
 SUPPORTED = "SUPPORTED"
@@ -51,7 +52,7 @@ def _rejects(issue: dict) -> bool:
 _CITATION = re.compile(rf"\s*{CITE_RE.pattern}")
 
 # A line opening with a list marker: its indentation, and the marker's number.
-_LIST_LINE = re.compile(r"([ \t]*)(?:[-*+•–]|\(?(\d{1,3})[.)]|\(?[a-zA-Z][.)])[ \t]+")
+_LIST_LINE = re.compile(r"([ \t]*)(?:[-*+•–]|(\d{1,3})[.)]|[a-zA-Z][.)])[ \t]+")
 
 
 @dataclass
@@ -123,19 +124,16 @@ Reply in JSON: {"verdict": "SUPPORTED" | "UNSUPPORTED" | "UNCERTAIN", "reason": 
 
 Judge only what the text says, not whether the sentence is true."""
 
-# Shared with ask's default verifier. Headings place the text; the text decides.
-HEADINGS_RULE = """The headings the text falls under may be given too.
-- A heading tells what the text below it is about: its topic, document,
-  article, version or date. The sentence may name these from a heading alone.
-- A heading is no evidence for anything else. What the source provides, such
-  as a rule, amount, limit, condition or effect, must be stated by the text,
-  even if a heading gives it.
-- Always check the headings against the text. The text is more precise: where
-  it gives another value, or is about another version, case or date than the
-  heading, follow the text. A sentence that takes the heading's side against
+# Shared with ask's default verifier, for prompts that show a label
+# (:mod:`citefall.labels`).
+LABELS_RULE = """You may be told where in the source a text is: an article, a section, a
+version.
+- The sentence may name that place. It is evidence for nothing else.
+- The text is more precise: where it is about another article, section or
+  version, follow the text. A sentence that attributes it to the place against
   the text is not supported."""
 
-# Shared with ask's default verifier too.
+# Shared with ask's default verifier.
 LIST_ITEM_RULE = """The sentence is part of a list, and what introduces the list is given with it.
 - Read the sentence as following the introduction. Whatever the introduction
   says holds for each item (a rule, amount, penalty, condition, date, negation)
@@ -160,28 +158,33 @@ Context around the span:
 ---
 {context}
 ---
-{headings}{hints}
+{where}{hints}
 Sentence: {sentence}
 
 Verdict (JSON)."""
 
 
-def headings_block(headings) -> str:
-    """The headings as a prompt section, outermost first ("" if none)."""
-    if not headings:
-        return ""
-    return "\nHeadings the span falls under:\n---\n" + "\n".join(headings) + "\n---\n"
+def where_block(headings: Sequence[str]) -> str:
+    """What a prompt says of the headings a span is under: their labels, and
+    nothing else ("" if none)."""
+    where = labels(headings)
+    return f"\nWhere the span is: {', '.join(where)}\n" if where else ""
 
 
-# Another passage the sentence cites: its text, and the headings it falls under.
+# Another passage the sentence cites: its text, and the headings it is under.
 CoCited = tuple[str, Sequence[str]]
 
 
 def co_cited_text(passage: CoCited) -> str:
-    """A co-cited passage as shown in a prompt. Its headings are labelled, so
-    a prompt with one also needs :data:`HEADINGS_RULE`."""
+    """A co-cited passage as shown in a prompt: of its headings, only the
+    labels. With one, the prompt also needs :data:`LABELS_RULE`."""
     text, headings = passage
-    return f"(under the headings: {' > '.join(headings)})\n{text}" if headings else text
+    where = labels(headings)
+    return f"(from {', '.join(where)})\n{text}" if where else text
+
+
+def any_label(headings: Sequence[str], co_cited: Sequence[CoCited]) -> bool:
+    return any(map(labels, [headings, *(h for _, h in co_cited)]))
 
 
 def with_introduction(sentence: str, introduction: str) -> str:
@@ -197,17 +200,21 @@ def list_marker(line: str, above: Sequence[str] = ()) -> Optional[re.Match]:
     indentation). ``above`` is the lines before it.
 
     A number may be the text's own instead ("The fee is\\n90. Late returns"),
-    so, much as in Markdown, only 1 opens an item right below a line that
-    breaks off, unless the lines above are a numbered list already."""
+    so below a line that breaks off only 1 opens an item, much as in Markdown,
+    or the number after that of an item above."""
     m = _LIST_LINE.match(line)
-    if not m or m[2] in (None, "1"):
+    if not m or not above or m[2] in (None, "1"):
         return m
-    for n, before in enumerate(map(str.strip, reversed(above))):
-        if not before or n == 0 and (before[-1] in ".:;!?*_]" or before[0] == "#"):
+    last = above[-1].strip()
+    if not last or last[-1] in ".:;!?*_]" or last[0] == "#":
+        return m
+    for before in reversed(above):
+        if not before.strip():
+            break
+        other = _LIST_LINE.match(before)
+        if other and other[2] and int(other[2]) == int(m[2]) - 1:
             return m
-        if (other := _LIST_LINE.match(before)) and other[2]:
-            return m
-    return None if above else m
+    return None
 
 
 def _strip_markers(text: str) -> str:
@@ -215,23 +222,6 @@ def _strip_markers(text: str) -> str:
     lines = text.splitlines()
     return "\n".join(line[m.end():] if (m := list_marker(line, lines[:n])) else line
                      for n, line in enumerate(lines))
-
-
-def only_in_headings(sentence: str, span: str, context: str,
-                     headings: Sequence[str] = (),
-                     co_cited: Sequence[CoCited] = ()) -> tuple[list[dict], str]:
-    """The fidelity issues of ``sentence`` against everything it was given, and
-    a line for the prompt naming what only a heading states ("" if nothing):
-    models overlook that a value they were shown isn't in the text."""
-    text = "\n".join(t for t in [context, *(t for t, _ in co_cited)] if t)
-    all_headings = [*headings, *(h for _, hs in co_cited for h in hs)]
-    in_text = [i.to_dict() for i in check_fidelity(sentence, span, text)]
-    if not all_headings:
-        return in_text, ""
-    issues = [i.to_dict() for i in check_fidelity(
-        sentence, span, "\n".join([*all_headings, text]))]
-    values = [i["value"] for i in in_text if i not in issues]
-    return issues, f"\nOnly a heading states: {'; '.join(values)}\n" if values else ""
 
 
 def _strip_citations(sentence: str) -> str:
@@ -266,42 +256,51 @@ class LayeredVerifier:
                headings: Sequence[str] = (),
                co_cited: Sequence[CoCited] = (), *, introduction: str = "",
                introduces_list: bool = False) -> VerifierResult:
-        """``context`` is the text around the span, ``co_cited`` the other
-        passages the sentence cites. ``headings``, and those of a co-cited
-        passage, say what the text is about and are evidence for nothing else
-        (:data:`HEADINGS_RULE`), so no layer accepts on them alone.
+        """``context`` is the text around the span, without headings.
+        ``co_cited`` are the other passages the sentence cites, each with its
+        own headings. No model is shown a heading, only its label
+        (:mod:`citefall.labels`), and no layer takes one as evidence: a value
+        that only a heading states makes the verdict UNCERTAIN.
 
         ``introduction`` is what introduces the list the sentence is in. The
         two are read together, but a number or a negation of the introduction
         may be about other items, so there it is only a hint for the LLM.
         ``introduces_list`` marks a sentence that introduces a list itself;
         the passages are then those its items cite."""
-        stated = stated_text(sentence, introduction)
         words = stated_text(sentence)
+        stated = stated_text(sentence, introduction)
         sentence = _strip_citations(sentence)
         whole = f"{introduction}\n{sentence}" if introduction else sentence
 
-        # 1. deterministic. A list marker is no fact to check, but it stays in
-        # the comparison with the span: an item is not a restatement. Only a
-        # restatement of the whole span counts: any fragment can drop what
-        # scopes it ("It is false that ...", "Suppose ...").
+        # 1. deterministic. Only a restatement of the whole span counts: any
+        # fragment can drop what scopes it ("It is false that ...",
+        # "Suppose ..."). A list marker is no fact to check, but it stays in
+        # this comparison: an item read under its introduction restates nothing.
         if _normalize(sentence) and _normalize(whole) == _normalize(span):
             return VerifierResult(SUPPORTED, "deterministic", "sentence restates the span")
-        evidence = "\n".join(t for t in [context, *(t for t, _ in co_cited)] if t)
-        all_headings = [*headings, *(h for _, hs in co_cited for h in hs)]
-        issues, hints = only_in_headings(stated, span, context, headings, co_cited)
+        where = labels(headings)
+        others = [co_cited_text(c) for c in co_cited]
+        evidence = "\n".join(t for t in [*where, context, *others] if t)
+        issues = [i.to_dict() for i in check_fidelity(stated, span, evidence)]
         rejecting = [i for i in issues if _rejects(i)]
         if introduction and rejecting:
-            rejecting = [i.to_dict() for i in check_fidelity(
-                words, span, "\n".join([*all_headings, evidence])) if _rejects(i.to_dict())]
+            rejecting = [i for i in (j.to_dict() for j in check_fidelity(words, span, evidence))
+                         if _rejects(i)]
         if rejecting:
+            above = [*headings, *(h for _, hs in co_cited for h in hs)]
+            if above and not any(_rejects(i.to_dict()) for i in check_fidelity(
+                    words, span, "\n".join([*above, evidence]))):
+                return VerifierResult(
+                    UNCERTAIN, "deterministic", "only a heading states: "
+                    + ", ".join(i["value"] for i in rejecting), issues)
             return VerifierResult(
                 UNSUPPORTED, "deterministic",
                 "; ".join(i["message"] for i in rejecting), issues)
 
         # 2. entailment
         if self.entailer is not None:
-            scores = self.entailer.predict(evidence or span, stated)
+            scores = self.entailer.predict(
+                evidence if context else "\n".join([*where, span, *others]), stated)
             if scores.get("entailment", 0.0) >= self.entail_threshold:
                 return VerifierResult(
                     SUPPORTED, "entailment",
@@ -314,20 +313,19 @@ class LayeredVerifier:
         # 3. LLM
         if self.llm is None:
             return VerifierResult(UNCERTAIN, "none", "no layer could decide", issues)
+        hints = ""
         if issues:
-            hints += ("\nA lexical check noted (possibly harmless, e.g. a sentence "
+            hints = ("\nA lexical check noted (possibly harmless, e.g. a sentence "
                      "opener): " + "; ".join(i["message"] for i in issues) + "\n")
         try:
             result = self.llm.complete_json(
                 "\n\n".join([VERIFY_LAYERED_SYSTEM]
-                            + [HEADINGS_RULE] * bool(all_headings)
+                            + [LABELS_RULE] * any_label(headings, co_cited)
                             + [LIST_ITEM_RULE] * bool(introduction)
                             + [INTRODUCES_LIST_RULE] * introduces_list),
                 VERIFY_LAYERED_USER_TEMPLATE.format(
-                    span=span, hints=hints,
-                    context="\n".join(
-                        t for t in [context, *map(co_cited_text, co_cited)] if t) or span,
-                    headings=headings_block(headings),
+                    span=span, context="\n".join([context or span, *others]),
+                    where=where_block(headings), hints=hints,
                     sentence=with_introduction(sentence, introduction)),
                 max_tokens=256,
             )
@@ -359,6 +357,6 @@ def baseline_verdict(llm, sentence: str, span: str, context: str = "",
     p = passage(context, at, at + len(span)) if span and at >= 0 else None
     verdict, reason = _verify_span(
         llm, span, sentence, statement=p.statement if p else "", headings=headings,
-        co_cited=co_cited, around="" if p and p.lead_in else context)
+        co_cited=co_cited, around=p.around if p else context)
     mapped = {"GROUNDED": SUPPORTED, "ERROR": UNCERTAIN}.get(verdict, UNSUPPORTED)
     return VerifierResult(mapped, "llm", reason)

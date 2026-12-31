@@ -6,7 +6,8 @@ A pair is one JSON object per line::
      "label": "SUPPORTED" | "UNSUPPORTED", "error_type": "number",
      "labeler": "human:<who>" | "draft:<who>", "source": "path"}
 
-``context``, ``headings`` (those the span falls under, outermost first),
+``context``, ``headings`` (those the span falls under, outermost first; a
+verifier only gets the labels computed from them),
 ``co_cited`` (``[{"span", "headings"}]``, the other passages the sentence cites)
 and ``source`` are optional; ``error_type`` names what is wrong
 with an UNSUPPORTED sentence. A label is a human judgement only when its

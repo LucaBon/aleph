@@ -35,9 +35,13 @@ Judge the sentence against the `span` and `context` shown in the pair, not again
 
 This rule makes three draft pairs (`v021`, `v035`, `v037`) `UNSUPPORTED` with `error_type: outside-context`. Each takes a date from a section heading. The heading is in the source, but it is outside the context window, which stops at paragraph breaks. These pairs carry no `headings`, so they measure the verifiers without them.
 
-In a pair with `headings`, a heading may name what the text is about: topic, document, article, version, date. It supports nothing else: a rule, amount or condition stated only by a heading is `UNSUPPORTED`. Where heading and text disagree, the text is right (`verifier.HEADINGS_RULE`).
+In a pair with `headings`, a heading may name what the text is about: topic, document, article, version, date. It supports nothing else: a rule, amount or condition stated only by a heading is `UNSUPPORTED`. Where heading and text disagree, the text is right.
 
-`headings.jsonl` holds 24 such pairs, also with draft labels: 14 `SUPPORTED`, and 10 `UNSUPPORTED` that a verifier trusting headings would accept (`heading-swap`, `heading-only-fact`, `heading-against-text`) or that change a number. `v021`, `v035` and `v037` are there with their headings, as `SUPPORTED`.
+The verifiers never see `headings`, only the labels computed from them (`citefall.labels`): "article 577", "version 2 (v2)". The gold labels say what a reader with the headings would accept, so some `SUPPORTED` sentences are out of the verifiers' reach by design (below).
+
+`headings.jsonl` holds 24 such pairs, also with draft labels: 14 `SUPPORTED`, and 10 `UNSUPPORTED` that a verifier trusting headings would accept (`heading-swap`, `heading-only-fact`, `heading-against-text`) or that change a number. `v021`, `v035` and `v037` are there with their headings, as `SUPPORTED`. It was used while designing how verifiers treat headings: it is **development data**, and passing it is no independent result.
+
+Eight of its `SUPPORTED` sentences name a topic, a year or a document that only a heading states: `h005`, `h006`, `h007`, `h012`, `h014`, `h016`, `h023`, `h024`. Their gold label stays, but rejecting them is the accepted cost of not showing headings. Count them apart from the other six (`h001`–`h004`, `h018`, `h020`).
 
 The baseline reads a span that is a fragment inside the sentence or list item it is part of, as `ask` does, taking it from the pair's `context`.
 
