@@ -140,6 +140,8 @@ LIST_ITEM_RULE = """The sentence is part of a list, and what introduces the list
   is then part of what the sentence says, and must be supported for this very
   item. If it is wrong or unsupported for this item, so is the sentence, even
   when its own words are right and the introduction is right for other items.
+- The introduction counts as said: a sentence that doesn't repeat it leaves
+  nothing out.
 - The introduction may also say what the list as a whole is about, such as
   topics that other items deal with. That is checked separately: don't hold it
   against a sentence that is not about it."""

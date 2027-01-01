@@ -301,7 +301,8 @@ class Citation:
     per_claim: dict[int, tuple[str, str]] = field(default_factory=dict)
     # per-ref verdicts keyed by (kind, id). Superset of per_claim for backward compat.
     per_ref: dict[tuple[str, int], tuple[str, str]] = field(default_factory=dict)
-    # For a list item, the line introducing the list, which it was read with.
+    # The lines introducing the list it is in. A list item is read with them;
+    # an introduction is checked without.
     introduction: str = ""
     # True when ``sentence`` is such a line itself. It has no citation of its
     # own: claim_ids and concept_ids are what it was checked against.
@@ -1571,7 +1572,11 @@ def _check_introduction(
     llm: LLM, verifier, store: Store, unit: _Unit, rejected,
 ) -> Citation:
     """Check the line introducing a list against everything its items cite,
-    taken together. What can't be cited is no evidence here either."""
+    taken together. What can't be cited is no evidence here either.
+
+    The lines above it, if its list is inside another, aren't shown: they are
+    checked on their own, and with each item. Shown here, a topic they name
+    ("limits and paging") was held against a line about one ("**Paging**")."""
     refs = [r for r in unit.evidence if r not in rejected]
     claim_ids = [i for k, i in refs if k == "claim"]
     concept_ids = [i for k, i in refs if k == "concept"]
@@ -1582,18 +1587,15 @@ def _check_introduction(
         verdict, reason = "UNGROUNDED", "nothing its items cite can be used as evidence"
     elif verifier is not None:
         (text, headings), *others = passages
-        r = verifier.verify(unit.text, text, text, headings, others,
-                            introduction=unit.introduction, introduces_list=True)
+        r = verifier.verify(unit.text, text, text, headings, others, introduces_list=True)
         verdict, reason = _LAYERED_TO_ASK[r.verdict], f"[{r.layer}] {r.reason}"
     else:
         system = VERIFY_INTRODUCTION_SYSTEM
         if any_label((), passages):
             system += "\n\n" + LABELS_RULE
-        if unit.introduction:
-            system += "\n\n" + LIST_ITEM_RULE
         verdict, reason = _ask_verdict(llm, system, VERIFY_INTRODUCTION_USER_TEMPLATE.format(
             passages="\n---\n".join(map(co_cited_text, passages)),
-            sentence=with_introduction(unit.text, unit.introduction)), claim_ids=claim_ids)
+            sentence=unit.text), claim_ids=claim_ids)
     return Citation(
         sentence=unit.text, claim_ids=claim_ids, concept_ids=concept_ids, verdict=verdict,
         reason=reason, introduction=unit.introduction, is_introduction=True)

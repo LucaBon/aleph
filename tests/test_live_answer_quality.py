@@ -535,8 +535,15 @@ def test_one_extra_check_per_list(store, policy):
     query(store, llm, "refunds")
     intros = [u for s, u in llm.checks if s.startswith(Q.VERIFY_INTRODUCTION_SYSTEM)]
     assert len(llm.checks) == 5 and len(intros) == 2
-    # the inner one is an item of the outer list
-    assert "15% if:\n\nThe list it is in is introduced by:\n---\nFees:" in intros[1]
+    # each is checked for what it says itself: the outer line is checked on its
+    # own and with every item, and its topics are not held against the inner one
+    assert "Introduction: Fees:\n" in intros[0]
+    assert "Introduction: 15% if:\n" in intros[1] and "Fees:" not in intros[1]
+    assert not any(LIST_ITEM_RULE in s for s, _ in llm.checks
+                   if s.startswith(Q.VERIFY_INTRODUCTION_SYSTEM))
+    items = [u for s, u in llm.checks if not s.startswith(Q.VERIFY_INTRODUCTION_SYSTEM)]
+    assert all("introduced by:\n---\nFees:" in u for u in items)
+    assert sum("Fees:\n15% if:" in u for u in items) == 2
     assert "damaged" in intros[0] and "damaged" not in intros[1]
 
 
