@@ -325,6 +325,21 @@ def test_headings_find_only_live_claims(store, policy):
     ("Fees:\n- 15% [claim:2] if:\n  - late", [("Fees:\n- 15% [claim:2] if:\n  - late", "", [])]),
     # an item without text introduces nothing
     ("- 90%:\n  - \n- lost [claim:4]", [("- 90%:\n- lost [claim:4]", "", [])]),
+    # text over a title introduces all the lists with a title that follow
+    ("Fees and terms:\n\n**Fees**\n- late [claim:2]\n- sent [claim:3]\n\n"
+     "Free [claim:1].\n\n**Terms**\n- lost [claim:4]\n\nElse:\n- new [claim:1]",
+     [("intro", "Fees and terms:", "", [2, 3, 4]), ("intro", "**Fees**", "Fees and terms:", [2, 3]),
+      ("- late [claim:2]", "Fees and terms:\n**Fees**", []),
+      ("- sent [claim:3]", "Fees and terms:\n**Fees**", []), ("Free [claim:1].\n\n**Terms**", "", []),
+      ("- lost [claim:4]", "Fees and terms:", []), ("Else:\n- new [claim:1]", "", [])]),
+    ("A 15% fee [claim:2]:\n\n**Cases**\n- late\n- lost [claim:4]",
+     [("A 15% fee [claim:2]:", "", []),
+      ("A 15% fee:\n**Cases**\n- late\n- lost [claim:4]", "", [2])]),
+    ("A 15% fee [claim:2]:\n\n**Cases**\n- late",
+     [("A 15% fee [claim:2]:\n**Cases**\n- late", "", [])]),
+    # a cited full sentence stands on its own, with the title
+    ("It is 15% [claim:2].\n\n## Late\n- or 90%",
+     [("It is 15% [claim:2].\n\n## Late\n- or 90%", "", [])]),
     # a number put first by a line break is no marker, and a marker isn't
     # made to look like one by the line it comes to stand below
     ("The fee is\n90) if late [claim:2]", [("The fee is\n90) if late [claim:2]", "", [])]),

@@ -463,6 +463,11 @@ def _split_sentences(text: str) -> list[str]:
 # A line holding only citations.
 _CITATIONS_LINE = re.compile(rf"^\s*(?:{CITE_RE.pattern}[\s.;,]*)+$")
 
+# A line that is a title: a Markdown heading, or wholly in bold.
+_TITLE = r"[ \t]*(?:#{1,6}[ \t]+\S.*|\*\*[^*\n]+\*\*:?|__[^_\n]+__:?)[ \t]*"
+_OPENS_WITH_TITLE = re.compile(rf"\s*{_TITLE}(?:\n|$)")
+_TITLE_AT_END = re.compile(rf"\n{_TITLE}$")
+
 
 @dataclass(eq=False)
 class _Lead:
@@ -543,6 +548,10 @@ def _split_answer(text: str) -> list[_Unit]:
     with those of all its items. If only one sentence follows it, the two are
     a single sentence instead: the evidence would be the same.
 
+    Text above a title that opens a list introduces every list with a title
+    that follows, not only the first: "Limits and paging changed." stands for
+    "**Limits**" and "**Paging**", and is checked with what both cite.
+
     An item with no citation stays joined to the next one (the last of a list
     to the previous), so that it doesn't go unchecked, and takes along the
     lines introducing it that the other item isn't under."""
@@ -562,9 +571,16 @@ def _split_answer(text: str) -> list[_Unit]:
         after_blank = not line.strip()
     blocks = [b for b in blocks if b[2].strip()]  # an empty item says nothing
 
+    def introduces(indent: int, marker: str, line: str) -> Optional[_Lead]:
+        refs = _parse_citations(line)
+        intro = re.sub(rf"\s*{CITE_RE.pattern}", "", line).strip()
+        # A cited full sentence before a list stands on its own.
+        return None if refs and not intro.endswith(":") else _Lead(indent, marker, intro, refs)
+
     # 2. sentences: each a cited part, or prose, with the uncited items joined to it
     out: list[list[_Part]] = []
     leads: list[_Lead] = []
+    above_titles: list[_Lead] = []  # the text over the lists with a title, if any
     waiting: list[_Part] = []   # uncited items not yet joined to a cited one
     for n, (indent, marker, body) in enumerate(blocks):
         below = blocks[n + 1][0] if n + 1 < len(blocks) else None  # None: no item
@@ -572,7 +588,18 @@ def _split_answer(text: str) -> list[_Unit]:
         parts = _split_sentences(body)
         if indent is None:
             leads = []
+            title = _TITLE_AT_END.search(parts[-1]) if opens_list else None
+            over = introduces(-2, "", parts[-1][:title.start()]) if title else None
+            if over:
+                above_titles = [over]
+                parts[-1] = parts[-1][:title.start()].strip()
+            if title or opens_list and _OPENS_WITH_TITLE.match(body):
+                leads = above_titles
             out += [[_Part(p)] for p in parts]
+            if over:
+                out[-1][-1].lead = over
+                leads = [*leads, _Lead(-1, "", title[0].strip(), [])]
+                continue
         else:
             leads = [x for x in leads if x.indent < indent]
             for i, part in enumerate(parts):
@@ -593,14 +620,10 @@ def _split_answer(text: str) -> list[_Unit]:
                     out[-1] += waiting
                 waiting = []
         if opens_list:
-            refs = _parse_citations(parts[-1])
-            intro = re.sub(rf"\s*{CITE_RE.pattern}", "", parts[-1]).strip()
-            # A cited full sentence before a list stands on its own.
-            if not refs or intro.endswith(":"):
-                lead = _Lead(-1 if indent is None else indent, marker, intro,
-                             refs)
+            lead = introduces(-1 if indent is None else indent, marker, parts[-1])
+            if lead:
                 leads = [*leads, lead]
-                if indent is None or refs:
+                if indent is None or lead.refs:
                     out[-1][-1].lead = lead
 
     # 3. introductions: joined to an only sentence, or apart from several
