@@ -130,7 +130,8 @@ def cmd_ask(args) -> int:
             "citations": [
                 {"sentence": c.sentence, "claim_ids": c.claim_ids,
                  "concept_ids": c.concept_ids,
-                 "verdict": c.verdict, "reason": c.reason}
+                 "verdict": c.verdict, "reason": c.reason,
+                 "introduction": c.introduction, "is_introduction": c.is_introduction}
                 for c in result.citations
             ],
         }, indent=2))

@@ -133,6 +133,18 @@ version.
   version, follow the text. A sentence that attributes it to the place against
   the text is not supported."""
 
+# Shared with ask's default verifier.
+LIST_ITEM_RULE = """The sentence is an item of a list, given after the lines that introduce the
+list. Read them together as one statement: what the introduction says of its
+items (a rule, amount, penalty, condition, date, negation) must be right for
+this one. The introduction may also name topics that only other items deal
+with. Those are checked separately: don't hold them against this sentence."""
+
+INTRODUCES_LIST_RULE = """The sentence introduces a list. The span and its context are the passages the
+items of the list cite. Judge the sentence against all of them together; the
+span alone need not support it. If it states nothing and only announces the
+list, it is supported."""
+
 VERIFY_LAYERED_USER_TEMPLATE = """Source span:
 ---
 {span}
@@ -169,6 +181,14 @@ def co_cited_text(passage: CoCited) -> str:
 
 def any_label(headings: Sequence[str], co_cited: Sequence[CoCited]) -> bool:
     return any(map(labels, [headings, *(h for _, h in co_cited)]))
+
+
+def with_introduction(sentence: str, introduction: str) -> str:
+    """The sentence as shown in a prompt: after the lines introducing the list
+    it is in, as in the answer. Shown apart from it, they made models say that
+    the item "omits" them. A prompt showing them also needs
+    :data:`LIST_ITEM_RULE`."""
+    return f"{introduction}\n{sentence}" if introduction else sentence
 
 
 def list_marker(line: str, above: Sequence[str] = ()) -> Optional[re.Match]:
@@ -208,6 +228,12 @@ def _normalize(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip().rstrip(".!?;:").strip().lower()
 
 
+def stated_text(sentence: str, introduction: str = "") -> str:
+    """What the sentence states, for the fidelity check: read after its
+    introduction, without citations and list markers."""
+    return "\n".join(_strip_citations(_strip_markers(t)) for t in (introduction, sentence) if t)
+
+
 class LayeredVerifier:
     def __init__(
         self,
@@ -224,30 +250,42 @@ class LayeredVerifier:
 
     def verify(self, sentence: str, span: str, context: str = "",
                headings: Sequence[str] = (),
-               co_cited: Sequence[CoCited] = ()) -> VerifierResult:
+               co_cited: Sequence[CoCited] = (), *, introduction: str = "",
+               introduces_list: bool = False) -> VerifierResult:
         """``context`` is the text around the span, without headings.
         ``co_cited`` are the other passages the sentence cites, each with its
         own headings. No model is shown a heading, only its label
         (:mod:`citefall.labels`), and no layer takes one as evidence: a value
-        that only a heading states makes the verdict UNCERTAIN."""
-        stated = _strip_citations(_strip_markers(sentence))
+        that only a heading states makes the verdict UNCERTAIN.
+
+        ``introduction`` is what introduces the list the sentence is in. The
+        two are read together, but a number or a negation of the introduction
+        may be about other items, so there it is only a hint for the LLM.
+        ``introduces_list`` marks a sentence that introduces a list itself;
+        the passages are then those its items cite."""
+        words = stated_text(sentence)
+        stated = stated_text(sentence, introduction)
         sentence = _strip_citations(sentence)
+        whole = f"{introduction}\n{sentence}" if introduction else sentence
 
         # 1. deterministic. Only a restatement of the whole span counts: any
         # fragment can drop what scopes it ("It is false that ...",
         # "Suppose ..."). A list marker is no fact to check, but it stays in
         # this comparison: an item read under its introduction restates nothing.
-        if _normalize(sentence) and _normalize(sentence) == _normalize(span):
+        if _normalize(sentence) and _normalize(whole) == _normalize(span):
             return VerifierResult(SUPPORTED, "deterministic", "sentence restates the span")
         where = labels(headings)
         others = [co_cited_text(c) for c in co_cited]
         evidence = "\n".join(t for t in [*where, context, *others] if t)
         issues = [i.to_dict() for i in check_fidelity(stated, span, evidence)]
         rejecting = [i for i in issues if _rejects(i)]
+        if introduction and rejecting:
+            rejecting = [i for i in (j.to_dict() for j in check_fidelity(words, span, evidence))
+                         if _rejects(i)]
         if rejecting:
             above = [*headings, *(h for _, hs in co_cited for h in hs)]
             if above and not any(_rejects(i.to_dict()) for i in check_fidelity(
-                    stated, span, "\n".join([*above, evidence]))):
+                    words, span, "\n".join([*above, evidence]))):
                 return VerifierResult(
                     UNCERTAIN, "deterministic", "only a heading states: "
                     + ", ".join(i["value"] for i in rejecting), issues)
@@ -258,7 +296,7 @@ class LayeredVerifier:
         # 2. entailment
         if self.entailer is not None:
             scores = self.entailer.predict(
-                evidence if context else "\n".join([*where, span, *others]), sentence)
+                evidence if context else "\n".join([*where, span, *others]), stated)
             if scores.get("entailment", 0.0) >= self.entail_threshold:
                 return VerifierResult(
                     SUPPORTED, "entailment",
@@ -277,11 +315,14 @@ class LayeredVerifier:
                      "opener): " + "; ".join(i["message"] for i in issues) + "\n")
         try:
             result = self.llm.complete_json(
-                VERIFY_LAYERED_SYSTEM + (
-                    "\n\n" + LABELS_RULE if any_label(headings, co_cited) else ""),
+                "\n\n".join([VERIFY_LAYERED_SYSTEM]
+                            + [LABELS_RULE] * any_label(headings, co_cited)
+                            + [LIST_ITEM_RULE] * bool(introduction)
+                            + [INTRODUCES_LIST_RULE] * introduces_list),
                 VERIFY_LAYERED_USER_TEMPLATE.format(
                     span=span, context="\n".join([context or span, *others]),
-                    where=where_block(headings), hints=hints, sentence=sentence),
+                    where=where_block(headings), hints=hints,
+                    sentence=with_introduction(sentence, introduction)),
                 max_tokens=256,
             )
         except Exception as e:
