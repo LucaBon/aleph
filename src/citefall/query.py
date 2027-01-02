@@ -468,12 +468,13 @@ _CITATIONS_LINE = re.compile(rf"^\s*(?:{CITE_RE.pattern}[\s.;,]*)+$")
 _TITLE = r"[ \t]*(?:#{1,6}[ \t]+\S.*|\*\*[^*\n]+\*\*:?|__[^_\n]+__:?)[ \t]*"
 _OPENS_WITH_TITLE = re.compile(rf"\s*{_TITLE}(?:\n|$)")
 _TITLE_AT_END = re.compile(rf"\n{_TITLE}$")
+_ABOVE_TITLES = -2
 
 
 @dataclass(eq=False)
 class _Lead:
     """A line of an answer that introduces a list."""
-    indent: int        # -1 for prose
+    indent: int        # -1 for prose, _ABOVE_TITLES for the text above a title
     marker: str        # "" for prose
     text: str          # without citations
     refs: list[tuple[str, int]]  # what it cites
@@ -535,7 +536,12 @@ def _join_parts(parts: list[_Part], apart: list[_Lead]) -> _Unit:
         write_item("  " * depth + part.text)
         if part.lead:
             leads.append(part.lead)
-    return _Unit("\n".join(written), "\n".join(x.text for x in shared if x in apart), evidence)
+    # A full sentence above titled lists isn't completed by their items. It is
+    # only checked on its own: read with an item, what it says of the other
+    # lists was held against that item.
+    return _Unit("\n".join(written), "\n".join(
+        x.text for x in shared
+        if x in apart and (x.indent > _ABOVE_TITLES or x.text.endswith(":"))), evidence)
 
 
 def _split_answer(text: str) -> list[_Unit]:
@@ -551,7 +557,8 @@ def _split_answer(text: str) -> list[_Unit]:
 
     Text above a title that opens a list introduces every list with a title
     that follows, not only the first: "Limits and paging changed." stands for
-    "**Limits**" and "**Paging**", and is checked with what both cite.
+    "**Limits**" and "**Paging**", and is checked with what both cite. The
+    items are read after it only if it ends with a colon.
 
     An item with no citation stays joined to the next one (the last of a list
     to the previous), so that it doesn't go unchecked, and takes along the
@@ -590,7 +597,7 @@ def _split_answer(text: str) -> list[_Unit]:
         if indent is None:
             leads = []
             title = _TITLE_AT_END.search(parts[-1]) if opens_list else None
-            over = introduces(-2, "", parts[-1][:title.start()]) if title else None
+            over = introduces(_ABOVE_TITLES, "", parts[-1][:title.start()]) if title else None
             if over:
                 above_titles = [over]
                 parts[-1] = parts[-1][:title.start()].strip()

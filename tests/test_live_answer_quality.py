@@ -332,6 +332,14 @@ def test_headings_find_only_live_claims(store, policy):
       ("- late [claim:2]", "Fees and terms:\n**Fees**", []),
       ("- sent [claim:3]", "Fees and terms:\n**Fees**", []), ("Free [claim:1].\n\n**Terms**", "", []),
       ("- lost [claim:4]", "Fees and terms:", []), ("Else:\n- new [claim:1]", "", [])]),
+    # a full sentence there is checked with what they all cite, but the items
+    # are not read after it: the other lists' topics were held against them
+    ("Fees and terms changed.\n\n**Fees**\n- late [claim:2]\n- sent [claim:3]\n\n"
+     "**Terms**\n- lost [claim:4]",
+     [("intro", "Fees and terms changed.", "", [2, 3, 4]),
+      ("intro", "**Fees**", "Fees and terms changed.", [2, 3]),
+      ("- late [claim:2]", "**Fees**", []), ("- sent [claim:3]", "**Fees**", []),
+      ("**Terms**\n- lost [claim:4]", "", [])]),
     ("A 15% fee [claim:2]:\n\n**Cases**\n- late\n- lost [claim:4]",
      [("A 15% fee [claim:2]:", "", []),
       ("A 15% fee:\n**Cases**\n- late\n- lost [claim:4]", "", [2])]),
