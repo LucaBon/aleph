@@ -429,8 +429,8 @@ def test_each_item_is_checked_against_its_own_claim_after_the_introduction(store
                                            ("by courier", "after 30 days")):
         assert system.startswith(Q.VERIFY_WITH_CONTEXT_SYSTEM) and LIST_ITEM_RULE in system
         assert "A fee of 15% applies if the item is returned:" in user
-        # said of this item, but told apart from its own words
-        assert "introduced by:\n---\nThe fee is 15% if returned:" in user.split("Sentence:")[1]
+        # read as in the answer: the introduction, then the item
+        assert user.split("Sentence:")[1].startswith(" The fee is 15% if returned:\n- ")
         assert span in user and other not in user
 
 
@@ -476,8 +476,7 @@ def test_an_introduction_wrong_for_every_item_flags_them_all(store, policy):
 def test_an_introduction_wrong_for_one_item_flags_that_item(store, policy):
     # 15% is right for claim 2; claim 4's own words are right, but at 40%
     llm = Judge("The fee is 15% if:\n- late [claim:2]\n- lost by the buyer [claim:4]",
-                ("item", "- lost by the buyer [claim:4]\n\nThe list it is in is introduced "
-                         "by:\n---\nThe fee is 15% if:"))
+                ("item", "The fee is 15% if:\n- lost by the buyer [claim:4]"))
     result = query(store, llm, "refunds")
     assert [c.verdict for c in result.citations] == ["GROUNDED", "GROUNDED", "PARTIAL"]
 
@@ -542,7 +541,7 @@ def test_one_extra_check_per_list(store, policy):
     assert not any(LIST_ITEM_RULE in s for s, _ in llm.checks
                    if s.startswith(Q.VERIFY_INTRODUCTION_SYSTEM))
     items = [u for s, u in llm.checks if not s.startswith(Q.VERIFY_INTRODUCTION_SYSTEM)]
-    assert all("introduced by:\n---\nFees:" in u for u in items)
+    assert all("Sentence: Fees:\n" in u for u in items)
     assert sum("Fees:\n15% if:" in u for u in items) == 2
     assert "damaged" in intros[0] and "damaged" not in intros[1]
 

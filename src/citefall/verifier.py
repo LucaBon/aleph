@@ -134,17 +134,11 @@ version.
   the text is not supported."""
 
 # Shared with ask's default verifier.
-LIST_ITEM_RULE = """The sentence is part of a list, and what introduces the list is given with it.
-- Read the sentence as following the introduction. Whatever the introduction
-  says holds for each item (a rule, amount, penalty, condition, date, negation)
-  is then part of what the sentence says, and must be supported for this very
-  item. If it is wrong or unsupported for this item, so is the sentence, even
-  when its own words are right and the introduction is right for other items.
-- The introduction counts as said: a sentence that doesn't repeat it leaves
-  nothing out.
-- The introduction may also say what the list as a whole is about, such as
-  topics that other items deal with. That is checked separately: don't hold it
-  against a sentence that is not about it."""
+LIST_ITEM_RULE = """The sentence is an item of a list, given after the lines that introduce the
+list. Read them together as one statement: what the introduction says of its
+items (a rule, amount, penalty, condition, date, negation) must be right for
+this one. The introduction may also name topics that only other items deal
+with. Those are checked separately: don't hold them against this sentence."""
 
 INTRODUCES_LIST_RULE = """The sentence introduces a list. The span and its context are the passages the
 items of the list cite. Judge the sentence against all of them together; the
@@ -190,11 +184,11 @@ def any_label(headings: Sequence[str], co_cited: Sequence[CoCited]) -> bool:
 
 
 def with_introduction(sentence: str, introduction: str) -> str:
-    """The sentence as shown in a prompt, with what introduces the list it is
-    in. A prompt showing one also needs :data:`LIST_ITEM_RULE`."""
-    if not introduction:
-        return sentence
-    return f"{sentence}\n\nThe list it is in is introduced by:\n---\n{introduction}\n---"
+    """The sentence as shown in a prompt: after the lines introducing the list
+    it is in, as in the answer. Shown apart from it, they made models say that
+    the item "omits" them. A prompt showing them also needs
+    :data:`LIST_ITEM_RULE`."""
+    return f"{introduction}\n{sentence}" if introduction else sentence
 
 
 def list_marker(line: str, above: Sequence[str] = ()) -> Optional[re.Match]:
